@@ -1,7 +1,7 @@
 export type Theme = 'light' | 'dark';
 export type Density = 'compact' | 'comfortable';
 
-export type KeyAlgorithm = 'RSA' | 'ECDSA' | 'Ed25519';
+export type KeyAlgorithm = 'RSA' | 'ECDSA' | 'Ed25519' | 'Ed448' | 'ML-DSA' | 'Other';
 export type CertKind = 'root' | 'intermediate' | 'leaf';
 export type CertCategory = 'root' | 'intermediate' | 'public' | 'internal';
 export type KeychainName = '登录' | '本地' | '系统' | '系统根证书';
@@ -13,7 +13,7 @@ export type TrustBase = 'trusted' | 'untrusted' | 'unknown';
 export type EffectiveTrust = 'trusted' | 'untrusted' | 'unknown' | 'expired' | 'revoked' | 'notYetValid';
 export type CertStatusCode = 'valid' | 'expiring' | 'expired' | 'revoked' | 'notYetValid';
 
-export type ViewKey = 'certificates' | 'ca' | 'keys' | 'audit' | 'automation';
+export type ViewKey = 'certificates' | 'ca' | 'keys' | 'audit' | 'automation' | 'backend';
 export type CaTab = 'authorities' | 'templates' | 'crl';
 export type DetailTab = 'overview' | 'chain' | 'extensions' | 'trust' | 'key';
 export type CaDetailTab = 'overview' | 'issued' | 'revocation' | 'config';
@@ -64,6 +64,8 @@ export interface RevocationInfo {
 
 export interface Certificate {
   id: string;
+  /** UCM 等外部后端中的对象 id；本地演示数据没有该字段。 */
+  backendRef?: string;
   name: string;
   type: string;
   certKind: CertKind;
@@ -125,6 +127,8 @@ export interface OCSPConfig {
 
 export interface CertificateAuthority {
   id: string;
+  /** UCM 等外部后端中的 CA id。 */
+  backendRef?: string;
   name: string;
   kind: 'root' | 'intermediate';
   managed: boolean;
@@ -151,12 +155,15 @@ export interface CertificateAuthority {
   retiredAt?: string;
   supersededBy?: string;
   rotatedFrom?: string;
+  /** UCM 离线 CA 暂不能签发新证书。 */
+  offline?: boolean;
 }
 
 export type TemplateCategory = 'tls-server' | 'tls-client' | 'smime' | 'code-signing' | 'custom';
 
 export interface CertTemplate {
   id: string;
+  backendRef?: string;
   name: string;
   description: string;
   category: TemplateCategory;
@@ -174,6 +181,7 @@ export type KeyStatus = 'active' | 'locked' | 'missing' | 'retired';
 
 export interface KeyRecord {
   id: string;
+  backendRef?: string;
   name: string;
   algorithm: KeyAlgorithm;
   keySize: number;
@@ -387,4 +395,79 @@ export interface PolicyInput {
   renewBeforeDays: number;
   enabled: boolean;
   autoReissue: boolean;
+}
+
+export type BackendType = 'demo' | 'ucm';
+export type BackendAuthMode = 'apiKey' | 'password';
+
+/** 浏览器可见的后端配置；密钥字段永远不会返回。 */
+export interface BackendPublicConfig {
+  type: BackendType;
+  displayName: string;
+  baseUrl: string;
+  httpUrl: string;
+  authMode: BackendAuthMode;
+  username: string;
+  verifyTls: boolean;
+  timeoutMs: number;
+  apiKeyConfigured: boolean;
+  passwordConfigured: boolean;
+  configured: boolean;
+}
+
+/** 提交给网关的配置；密钥留空时由服务端保留旧值。 */
+export interface BackendConfigInput {
+  type: BackendType;
+  displayName?: string;
+  baseUrl?: string;
+  httpUrl?: string;
+  authMode?: BackendAuthMode;
+  username?: string;
+  apiKey?: string;
+  password?: string;
+  verifyTls?: boolean;
+  timeoutMs?: number;
+}
+
+export interface BackendTestResult {
+  ok: boolean;
+  backendType?: BackendType;
+  message?: string;
+  version?: string;
+  service?: string;
+  fipsActive?: boolean;
+  baseUrl?: string;
+  authMode?: string;
+  user?: { id?: number; username?: string; role?: string } | null;
+  role?: string | null;
+  authMethod?: string;
+  permissions?: string[];
+  apiKey?: { id?: number; name?: string; expires_at?: string | null } | null;
+  warnings?: string[];
+}
+
+export interface BackendSnapshotMeta {
+  backendType: 'ucm';
+  backendVersion: string;
+  baseUrl: string;
+  httpUrl: string;
+  displayName: string;
+  generatedAt: string;
+  user?: { id?: number; username?: string; role?: string } | null;
+  role?: string | null;
+  authMode?: string;
+  permissions: string[];
+  warnings: string[];
+  counts: {
+    certificates: number;
+    certificateAuthorities: number;
+    templates: number;
+    keys: number;
+    audit: number;
+  };
+}
+
+export interface BackendSnapshot {
+  data: AppData;
+  meta: BackendSnapshotMeta;
 }

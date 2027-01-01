@@ -3,33 +3,39 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { CircleCheck, CircleX, RefreshCw, ShieldCheck, TriangleAlert } from 'lucide-vue-next'
 import Modal from '@/components/ui/AppModal.vue'
 import { usePkiStore } from '@/stores/pki'
+import { useBackendStore } from '@/stores/backend'
 import { verifyCertificate, formatDateTime, getChainCertificates } from '@/lib/pki'
 import type { VerificationResult } from '@/types'
 
 const props = defineProps<{ certId: string }>()
 const emit = defineEmits<{ close: [] }>()
 const pki = usePkiStore()
+const backend = useBackendStore()
 
 const cert = computed(() => pki.data.certificates.find((item) => item.id === props.certId) ?? null)
 const chain = computed(() => (cert.value ? getChainCertificates(cert.value, pki.data.certificates) : []))
 const result = ref<VerificationResult | null>(null)
 const checking = ref(false)
+const error = ref('')
 let timer: number | null = null
 let runId = 0
 
 const bannerTone = computed(() => {
+  if (error.value) return 'danger'
   if (result.value?.overall === 'pass') return 'success'
   if (result.value?.overall === 'warn') return 'warning'
   if (result.value?.overall === 'fail') return 'danger'
   return 'accent'
 })
 const bannerTitle = computed(() => {
+  if (error.value) return '验证请求失败'
   if (result.value?.overall === 'pass') return '验证通过'
   if (result.value?.overall === 'warn') return '验证通过，但存在需要注意的问题'
   if (result.value?.overall === 'fail') return '验证未通过'
   return '正在验证…'
 })
 const bannerIcon = computed(() => {
+  if (error.value) return TriangleAlert
   if (result.value?.overall === 'pass') return CircleCheck
   if (result.value?.overall === 'warn') return TriangleAlert
   if (result.value?.overall === 'fail') return CircleX
@@ -40,6 +46,7 @@ function run(log = true): void {
   const current = cert.value
   if (!current) return
   checking.value = true
+  error.value = ''
   result.value = null
   runId += 1
   const stamp = runId
@@ -49,6 +56,21 @@ function run(log = true): void {
     const currentCert = pki.data.certificates.find((item) => item.id === props.certId)
     if (!currentCert) {
       checking.value = false
+      return
+    }
+    if (backend.isRemote) {
+      void (async () => {
+        try {
+          const verification = await backend.verifyCertificate(currentCert.id)
+          if (stamp !== runId) return
+          result.value = verification
+        } catch (err) {
+          if (stamp !== runId) return
+          error.value = err instanceof Error ? err.message : 'UCM 证书验证失败，请检查后端连接。'
+        } finally {
+          if (stamp === runId) checking.value = false
+        }
+      })()
       return
     }
     const verification = verifyCertificate(currentCert, pki.data.certificates, pki.data.cas)
@@ -115,10 +137,12 @@ function checkLabel(status: 'pass' | 'warn' | 'fail'): string {
               验证时间 {{ formatDateTime(result.checkedAt) }} · 链长度 {{ chain.length }} 级 · 信任锚
               {{ chain[0]?.name ?? '—' }}
             </template>
-            <template v-else>正在本地模拟检查有效期、签名、信任锚与吊销状态…</template>
+            <template v-else>{{ backend.isRemote ? '正在通过 UCM 与 OpenSSL 检查有效期、签名、信任锚与吊销状态…' : '正在本地模拟检查有效期、签名、信任锚与吊销状态…' }}</template>
           </div>
         </div>
       </div>
+
+      <p v-if="error" class="form-error" role="alert">{{ error }}</p>
 
       <div v-if="result" class="verify-checks">
         <div
@@ -152,7 +176,11 @@ function checkLabel(status: 'pass' | 'warn' | 'fail'): string {
 
       <div class="notice is-info">
         <ShieldCheck :size="14" :stroke-width="1.8" />
-        <p>
+        <p v-if="backend.isRemote">
+          验证由服务端完成：OpenSSL 对 UCM 返回的证书链执行签名验证，同时读取 UCM 的证书链状态与吊销记录。
+          验证不会连接外部 OCSP / CRL 服务，也不会读取私钥。
+        </p>
+        <p v-else>
           验证为本地模拟：基于当前证书、CRL 与 OCSP 配置推断结果，不执行真实密码学运算，也不会连接外部 OCSP /
           CRL 服务。验证记录会写入审计日志。
         </p>

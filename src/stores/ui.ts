@@ -154,6 +154,16 @@ export const useUiStore = defineStore('ui', () => {
     anchorId.value = certId;
   }
 
+  /** 从本地演示或 UCM 快照切换后，重置证书选择但保留当前页面。 */
+  function prepareBackendSelection(certId: string | null): void {
+    sidebarSelection.value = 'all';
+    selectedCertIds.value = certId ? [certId] : [];
+    anchorId.value = certId;
+    detailCertId.value = null;
+    searchQuery.value = '';
+    filters.value = { trust: [], types: [], keychains: [] };
+  }
+
   function closeCertDetail(): void {
     detailCertId.value = null;
   }
@@ -318,6 +328,7 @@ export const useUiStore = defineStore('ui', () => {
     navigate,
     selectSidebar,
     openCertDetail,
+    prepareBackendSelection,
     closeCertDetail,
     setSelectedCertIds,
     setAnchorId,

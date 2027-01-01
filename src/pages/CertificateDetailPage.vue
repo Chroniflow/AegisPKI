@@ -19,12 +19,14 @@ import DetailTrust from '@/components/detail/DetailTrust.vue'
 import DetailKey from '@/components/detail/DetailKey.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import {
   EFFECTIVE_TRUST_META,
   certCanBeRevoked,
   daysUntil,
   formatDate,
   getEffectiveTrust,
+  keychainDisplayLabel,
 } from '@/lib/pki'
 import { formatKeyAlgorithm } from '@/lib/certFactory'
 import type { Certificate, DetailTab } from '@/types'
@@ -32,6 +34,7 @@ import type { Certificate, DetailTab } from '@/types'
 const props = defineProps<{ cert: Certificate }>()
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 const now = Date.now()
 
 const TABS: { key: DetailTab; label: string }[] = [
@@ -45,12 +48,13 @@ const TABS: { key: DetailTab; label: string }[] = [
 const activeTab = ref<DetailTab>('overview')
 const isLeaf = computed(() => props.cert.certKind === 'leaf')
 const canRevoke = computed(() => certCanBeRevoked(props.cert))
+const canRenew = computed(() => isLeaf.value && !(backend.isRemote && props.cert.revoked))
 const trustMeta = computed(() => EFFECTIVE_TRUST_META[getEffectiveTrust(props.cert, now)])
 const days = computed(() => daysUntil(props.cert.notAfter, now))
 const daysText = computed(() => (days.value < 0 ? `已过期 ${Math.abs(days.value)} 天` : `剩余 ${days.value} 天`))
 const daysClass = computed(() => (days.value < 0 ? 'text-danger' : days.value <= 30 ? 'text-warning' : ''))
 const keychainLabel = computed(() =>
-  props.cert.keychain === '系统根证书' ? '系统根证书' : `${props.cert.keychain}钥匙串`,
+  keychainDisplayLabel(props.cert.keychain, backend.isRemote),
 )
 const issuerCA = computed(() =>
   props.cert.caId ? pki.data.cas.find((ca) => ca.id === props.cert.caId) : undefined,
@@ -61,7 +65,17 @@ const template = computed(() =>
   props.cert.templateId ? pki.data.templates.find((item) => item.id === props.cert.templateId) : undefined,
 )
 const keyRecord = computed(() => pki.data.keys.find((item) => item.id === props.cert.keyId))
-const renewLabel = computed(() => (props.cert.revoked ? '重新签发' : '续期 / 重新签发'))
+const renewLabel = computed(() => {
+  if (backend.isRemote) return props.cert.revoked ? '已吊销证书' : '续期'
+  return props.cert.revoked ? '重新签发' : '续期 / 重新签发'
+})
+const renewHint = computed(() => {
+  if (!isLeaf.value) return backend.isRemote ? 'CA 证书请在 UCM 控制台更新' : 'CA 证书请使用“轮换 CA”'
+  if (backend.isRemote) {
+    return props.cert.revoked ? '已吊销证书请在“新建 → 签发新证书”中重新签发' : '通过 UCM 沿用现有密钥与主体续期'
+  }
+  return '选择 CA、模板、有效期并生成 CSR'
+})
 const keyLabel = computed(() =>
   keyRecord.value ? formatKeyAlgorithm(keyRecord.value.algorithm, keyRecord.value.keySize) : '',
 )
@@ -76,6 +90,14 @@ function openExport(): void {
 
 function openRenew(): void {
   if (!isLeaf.value) return
+  if (backend.isRemote && props.cert.revoked) {
+    ui.notify({
+      tone: 'info',
+      title: '已吊销证书不能通过 UCM 续期',
+      detail: '请在“新建 → 签发新证书”中重新签发；如密钥已泄露，应生成新密钥。',
+    })
+    return
+  }
   ui.openDialog({ kind: 'renew', certIds: [props.cert.id] })
 }
 
@@ -111,7 +133,7 @@ function onTabKeydown(event: KeyboardEvent, index: number): void {
       <span class="detail-topbar-sep">/</span>
       <span class="detail-topbar-title">证书详情</span>
       <span class="spacer" />
-      <span class="tag">{{ cert.imported ? '导入证书 · 模拟元数据' : '模拟证书数据' }}</span>
+      <span class="tag">{{ backend.isRemote ? 'UCM 证书 · 真实数据' : cert.imported ? '导入证书 · 模拟元数据' : '模拟证书数据' }}</span>
     </div>
 
     <header class="detail-header">
@@ -178,15 +200,15 @@ function onTabKeydown(event: KeyboardEvent, index: number): void {
               <Download :size="16" :stroke-width="1.7" />
               <span class="aside-action-text">
                 <strong>导出证书</strong>
-                <small>PEM · DER · PKCS#7 · PKCS#12（模拟）</small>
+                <small>{{ backend.isRemote ? 'PEM · DER · PKCS#7（不含私钥）' : 'PEM · DER · PKCS#7 · PKCS#12（模拟）' }}</small>
               </span>
               <ChevronRight class="aside-action-chevron" :size="13" :stroke-width="1.8" />
             </button>
-            <button type="button" class="aside-action" :disabled="!isLeaf" @click="openRenew">
+            <button type="button" class="aside-action" :disabled="!canRenew" @click="openRenew">
               <RefreshCw :size="16" :stroke-width="1.7" />
               <span class="aside-action-text">
                 <strong>{{ renewLabel }}</strong>
-                <small>{{ isLeaf ? '选择 CA、模板、有效期并生成 CSR' : 'CA 证书请使用“轮换 CA”' }}</small>
+                <small>{{ renewHint }}</small>
               </span>
               <ChevronRight class="aside-action-chevron" :size="13" :stroke-width="1.8" />
             </button>
@@ -252,7 +274,11 @@ function onTabKeydown(event: KeyboardEvent, index: number): void {
 
         <div class="aside-note">
           <Info :size="13" :stroke-width="1.8" />
-          <span>本页面所有证书与密钥信息均为本地模拟数据；私钥材料不会在此显示。</span>
+          <span>
+            {{ backend.isRemote
+              ? '本页证书、Subject、扩展与指纹来自 UCM；密钥由 UCM 托管，私钥不会在此显示或导出。'
+              : '本页面所有证书与密钥信息均为本地模拟数据；私钥材料不会在此显示。' }}
+          </span>
         </div>
       </aside>
     </div>

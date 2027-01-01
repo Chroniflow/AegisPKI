@@ -6,6 +6,7 @@ import {
   ChevronDown,
   CircleX,
   Clock,
+  FileText,
   GitBranch,
   Globe,
   HardDrive,
@@ -17,6 +18,7 @@ import {
   Network,
   RefreshCw,
   ScrollText,
+  Server,
   Settings,
   Shield,
   ShieldAlert,
@@ -26,6 +28,7 @@ import {
 } from 'lucide-vue-next'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { matchesSelection, SELECTION_ALL } from '@/lib/pki'
 import type { ViewKey } from '@/types'
 
@@ -43,8 +46,9 @@ interface NavGroup {
 
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 
-const groups: NavGroup[] = [
+const demoGroups: NavGroup[] = [
   {
     id: 'default',
     title: '默认钥匙串',
@@ -84,11 +88,27 @@ const groups: NavGroup[] = [
   },
 ]
 
+const remoteGroups: NavGroup[] = [
+  {
+    id: 'ucm',
+    title: 'UCM 证书',
+    items: [
+      { id: 'keychain:login', label: '终端证书', icon: FileText },
+      { id: 'keychain:system', label: '中间 CA', icon: GitBranch },
+      { id: 'keychain:system-root', label: '根 CA', icon: Shield },
+    ],
+  },
+  demoGroups.find((group) => group.id === 'smart')!,
+]
+
+const groups = computed<NavGroup[]>(() => (backend.isRemote ? remoteGroups : demoGroups))
+
 const management: { view: ViewKey; label: string; icon: Component }[] = [
   { view: 'ca', label: 'CA 管理', icon: Network },
   { view: 'keys', label: '密钥库', icon: KeyRound },
   { view: 'audit', label: '审计日志', icon: ScrollText },
   { view: 'automation', label: '自动续期', icon: RefreshCw },
+  { view: 'backend', label: '后端连接', icon: Server },
 ]
 
 const expanded = reactive<Record<string, boolean>>({
@@ -96,13 +116,14 @@ const expanded = reactive<Record<string, boolean>>({
   system: true,
   authorities: true,
   smart: true,
+  ucm: true,
   management: true,
 })
 
 const counts = computed<Record<string, number>>(() => {
   const now = Date.now()
   const result: Record<string, number> = { all: pki.data.certificates.length }
-  for (const group of groups) {
+  for (const group of groups.value) {
     for (const item of group.items) {
       result[item.id] = pki.data.certificates.filter((cert) => matchesSelection(cert, item.id, now)).length
     }
@@ -139,11 +160,17 @@ function toggleGroup(id: string): void {
       </div>
     </div>
 
-    <div class="env-strip" title="所有操作仅影响本浏览器的模拟环境">
+    <button
+      type="button"
+      class="env-strip"
+      :class="{ 'is-remote': backend.isRemote }"
+      :title="backend.isRemote ? `已连接 ${backend.label}，点击管理后端连接` : '本地模拟环境，点击配置 UCM 后端'"
+      @click="ui.navigate('backend')"
+    >
       <span class="env-dot" />
-      <span class="env-name">本地模拟环境</span>
-      <span class="env-id">LAB-01</span>
-    </div>
+      <span class="env-name">{{ backend.label }}</span>
+      <span class="env-id">{{ backend.isRemote ? `UCM ${backend.backendVersion || ''}`.trim() : 'LAB-01' }}</span>
+    </button>
 
     <nav class="sidebar-scroll" aria-label="钥匙串与智能列表">
       <div class="nav-top">
@@ -223,8 +250,9 @@ function toggleGroup(id: string): void {
 
     <div class="sidebar-footer">
       <div class="storage-readout">
-        <LockKeyhole :size="12" :stroke-width="1.8" />
-        <span>数据仅保存在此浏览器</span>
+        <ShieldCheck v-if="backend.isRemote" :size="12" :stroke-width="1.8" />
+        <LockKeyhole v-else :size="12" :stroke-width="1.8" />
+        <span>{{ backend.isRemote ? '证书与密钥由 UCM 托管' : '数据仅保存在此浏览器' }}</span>
       </div>
       <div class="sidebar-tools">
         <button
@@ -243,7 +271,7 @@ function toggleGroup(id: string): void {
         <button type="button" class="icon-btn" title="偏好设置" aria-label="偏好设置" @click="ui.openDialog({ kind: 'preferences' })">
           <Settings :size="14" :stroke-width="1.8" />
         </button>
-        <span class="sidebar-tools-note">v0.1 · PROTOTYPE</span>
+        <span class="sidebar-tools-note">{{ backend.isRemote ? 'v0.2 · UCM' : 'v0.2 · DEMO' }}</span>
       </div>
     </div>
   </aside>

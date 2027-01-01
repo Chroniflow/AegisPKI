@@ -4,10 +4,12 @@ import { Info, Moon, RotateCcw, Settings, Sun } from 'lucide-vue-next'
 import Modal from '@/components/ui/AppModal.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 
 const emit = defineEmits<{ close: [] }>()
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 
 const counts = computed(() => ({
   certificates: pki.data.certificates.length,
@@ -19,6 +21,14 @@ const counts = computed(() => ({
 }))
 
 function resetDemo(): void {
+  if (backend.isRemote) {
+    ui.notify({
+      tone: 'info',
+      title: 'UCM 模式下不重置演示数据',
+      detail: '当前使用 UCM 数据；请先在“后端连接”中返回本地演示，再重置演示环境。',
+    })
+    return
+  }
   const summary = `${counts.value.certificates} 张证书 · ${counts.value.cas} 个 CA · ${counts.value.templates} 个模板 · ${counts.value.keys} 条密钥记录 · ${counts.value.policies} 条策略 · ${counts.value.audit} 条审计`
   ui.closeDialog()
   ui.requestConfirm({
@@ -100,8 +110,21 @@ function resetDemo(): void {
     </div>
 
     <div class="pref-section">
-      <div class="form-section-title">本地模拟数据</div>
-      <div class="pref-reset-card">
+      <div class="form-section-title">{{ backend.isRemote ? 'UCM 后端数据' : '本地模拟数据' }}</div>
+      <div v-if="backend.isRemote" class="pref-reset-card">
+        <div class="pref-reset-text">
+          <strong>由 UCM 管理：{{ backend.label }}</strong>
+          <span>
+            已同步：{{ counts.certificates }} 张证书（含 CA 证书） · {{ counts.cas }} 个 CA · {{ counts.templates }} 个模板 ·
+            {{ counts.keys }} 条密钥元数据 · {{ counts.audit }} 条审计记录
+          </span>
+          <span>本地演示数据仍保存在此浏览器中；返回本地演示后可继续查看，也可以重置演示环境。</span>
+        </div>
+        <button type="button" class="btn btn-sm" @click="ui.closeDialog(); ui.navigate('backend')">
+          管理后端连接
+        </button>
+      </div>
+      <div v-else class="pref-reset-card">
         <div class="pref-reset-text">
           <strong>重置演示环境</strong>
           <span>
@@ -121,8 +144,11 @@ function resetDemo(): void {
         <Settings :size="15" :stroke-width="1.8" />
       </div>
       <div class="pref-about-text">
-        <strong>Aegis PKI 0.1.0 · 高保真交互原型</strong>
-        <span>
+        <strong>Aegis PKI 0.2.0 · {{ backend.isRemote ? 'UCM 后端模式' : '高保真交互原型' }}</strong>
+        <span v-if="backend.isRemote">
+          证书、CA、密钥元数据与审计来自 UCM。签发、续期、吊销与 CRL 由 UCM 执行；私钥保留在 UCM 服务端，本工作台不会读取或导出私钥。
+        </span>
+        <span v-else>
           所有 CA、证书、密钥、信任与审计记录均为本地模拟数据。原型不会生成真实私钥、连接真实 CA / HSM，也不会写入系统信任存储。
         </span>
       </div>
@@ -130,7 +156,10 @@ function resetDemo(): void {
 
     <div class="notice is-info">
       <Info :size="14" :stroke-width="1.8" />
-      <p>所有数据仅保存在当前浏览器的本地存储中；更换浏览器或清除站点数据后会回到初始模拟环境。</p>
+      <p v-if="backend.isRemote">
+        UCM 数据来自当前后端；本地演示数据与界面偏好保存在此浏览器中。断开 UCM 后可回到本地演示环境。
+      </p>
+      <p v-else>所有数据仅保存在当前浏览器的本地存储中；更换浏览器或清除站点数据后会回到初始模拟环境。</p>
     </div>
 
     <template #footer>

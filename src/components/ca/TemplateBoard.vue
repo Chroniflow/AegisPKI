@@ -5,6 +5,7 @@ import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { copyText } from '@/lib/download'
 import {
   EKU_OIDS,
@@ -20,6 +21,7 @@ import type { CertTemplate } from '@/types'
 
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 
 const templates = computed(() => pki.data.templates)
 const menu = ref<{ x: number; y: number; items: MenuItem[] } | null>(null)
@@ -36,6 +38,14 @@ function usageCount(template: CertTemplate): number {
 }
 
 function toggleTemplate(template: CertTemplate, enabled: boolean): void {
+  if (backend.isRemote) {
+    ui.notify({
+      tone: 'info',
+      title: '模板由 UCM 管理',
+      detail: '请在 UCM 控制台启停模板，然后在“后端连接”中同步数据。',
+    })
+    return
+  }
   try {
     pki.setTemplateEnabled(template.id, enabled)
     ui.notify({
@@ -55,6 +65,14 @@ function toggleTemplate(template: CertTemplate, enabled: boolean): void {
 }
 
 function editTemplate(template: CertTemplate): void {
+  if (backend.isRemote) {
+    ui.notify({
+      tone: 'info',
+      title: '模板由 UCM 管理',
+      detail: '请在 UCM 控制台编辑模板，然后重新同步。本工作台不会写入模拟模板。',
+    })
+    return
+  }
   ui.openDialog({ kind: 'template', templateId: template.id })
 }
 
@@ -74,11 +92,20 @@ function onContext(template: CertTemplate, event: MouseEvent): void {
     y: event.clientY,
     items: [
       { section: template.name },
-      { id: 'edit', label: '编辑模板…', icon: SquarePen, onSelect: () => editTemplate(template) },
+      {
+        id: 'edit',
+        label: '编辑模板…',
+        icon: SquarePen,
+        disabled: backend.isRemote,
+        description: backend.isRemote ? '请在 UCM 控制台编辑模板' : undefined,
+        onSelect: () => editTemplate(template),
+      },
       {
         id: 'toggle',
         label: template.enabled ? '停用模板' : '启用模板',
         icon: Power,
+        disabled: backend.isRemote,
+        description: backend.isRemote ? '请在 UCM 控制台启停模板' : undefined,
         onSelect: () => toggleTemplate(template, !template.enabled),
       },
       { separator: true },
@@ -94,10 +121,21 @@ function onContext(template: CertTemplate, event: MouseEvent): void {
       <div>
         <h3 class="subpanel-title">签发模板</h3>
         <p class="subpanel-desc">
-          定义证书的密钥用法、默认有效期与允许使用的中间 CA。共 {{ templates.length }} 个模板；右键模板可编辑或切换状态。
+          <template v-if="backend.isRemote">
+            模板由 UCM 管理，共 {{ templates.length }} 个；此页只读。请在 UCM 控制台创建、编辑或启停模板，然后同步数据。
+          </template>
+          <template v-else>
+            定义证书的密钥用法、默认有效期与允许使用的中间 CA。共 {{ templates.length }} 个模板；右键模板可编辑或切换状态。
+          </template>
         </p>
       </div>
-      <button type="button" class="btn btn-sm btn-primary" @click="ui.openDialog({ kind: 'template' })">
+      <button
+        type="button"
+        class="btn btn-sm btn-primary"
+        :disabled="backend.isRemote"
+        :title="backend.isRemote ? 'UCM 模式下请在 UCM 控制台创建模板' : undefined"
+        @click="ui.openDialog({ kind: 'template' })"
+      >
         <Plus :size="13" :stroke-width="1.9" />新建模板
       </button>
     </div>
@@ -161,11 +199,12 @@ function onContext(template: CertTemplate, event: MouseEvent): void {
               <ToggleSwitch
                 :model-value="template.enabled"
                 :label="`${template.enabled ? '停用' : '启用'}模板 ${template.name}`"
+                :disabled="backend.isRemote"
                 @update:model-value="(value) => toggleTemplate(template, value)"
               />
             </td>
             <td>
-              <button type="button" class="mini-btn" @click="editTemplate(template)">编辑</button>
+              <button type="button" class="mini-btn" :disabled="backend.isRemote" :title="backend.isRemote ? 'UCM 模式下请在 UCM 控制台编辑模板' : undefined" @click="editTemplate(template)">编辑</button>
             </td>
           </tr>
         </tbody>
@@ -173,7 +212,12 @@ function onContext(template: CertTemplate, event: MouseEvent): void {
     </div>
 
     <p class="board-footnote">
-      内置模板可以编辑与停用；停用不会改动已签发证书，但自动续期会跳过使用该模板的证书。修改模板只会影响之后的签发与续期。
+      <template v-if="backend.isRemote">
+        当前模板与启用状态来自 UCM，在本工作台只读。修改模板或启停模板不会作用于 UCM；请前往 UCM 控制台操作后重新同步。
+      </template>
+      <template v-else>
+        内置模板可以编辑与停用；停用不会改动已签发证书，但自动续期会跳过使用该模板的证书。修改模板只会影响之后的签发与续期。
+      </template>
     </p>
 
     <ContextMenu v-if="menu" :x="menu.x" :y="menu.y" :items="menu.items" @close="menu = null" />

@@ -11,6 +11,7 @@ import './styles/dialogs.css'
 import './styles/detail.css'
 import './styles/ca.css'
 import './styles/ops.css'
+import './styles/backend.css'
 
 const app = createApp(App)
 

@@ -4,6 +4,7 @@ import { Ban, Copy, FileText, Info, RefreshCw, TriangleAlert } from 'lucide-vue-
 import Modal from '@/components/ui/AppModal.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { copyText } from '@/lib/download'
 import {
   buildCertificateRequest,
@@ -24,10 +25,41 @@ const props = defineProps<{ certIds: string[] }>()
 const emit = defineEmits<{ close: [] }>()
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 
 const now = Date.now()
 const cert = computed(() => pki.data.certificates.find((item) => item.id === props.certIds[0]) ?? null)
 const initialCert = pki.data.certificates.find((item) => item.id === props.certIds[0]) ?? null
+const remoteLeaf = initialCert?.certKind === 'leaf'
+const remoteIssuerCA = computed(() =>
+  initialCert?.caId ? pki.data.cas.find((ca) => ca.id === initialCert.caId) : undefined,
+)
+const remoteTemplate = computed(() =>
+  initialCert?.templateId ? pki.data.templates.find((template) => template.id === initialCert.templateId) : undefined,
+)
+const remoteMaxDays = computed(() => Math.min(3650, remoteIssuerCA.value?.maxValidityDays ?? 3650))
+const remoteValidityOptions = computed<number[]>(() => {
+  const max = remoteMaxDays.value
+  const options = [90, 180, 365, 730].filter((days) => days <= max)
+  const preferred = remoteTemplate.value?.defaultValidityDays
+  if (preferred && preferred <= max && !options.includes(preferred)) options.push(preferred)
+  if (options.length === 0) options.push(Math.max(1, max))
+  return Array.from(new Set(options)).sort((a, b) => a - b)
+})
+const remoteDefaultValidity = computed(() => {
+  const options = remoteValidityOptions.value
+  const preferred = remoteTemplate.value?.defaultValidityDays
+  return preferred && options.includes(preferred) ? preferred : (options[options.length - 1] ?? 365)
+})
+const remoteValidityDays = ref(365)
+watch(
+  remoteValidityOptions,
+  (options) => {
+    if (!options.includes(remoteValidityDays.value)) remoteValidityDays.value = remoteDefaultValidity.value
+  },
+  { immediate: true },
+)
+const canRemoteRenew = computed(() => Boolean(initialCert) && remoteLeaf && !initialCert?.revoked)
 
 const eligibleCAs = computed<CertificateAuthority[]>(() => {
   return pki.data.cas.filter((ca) => {
@@ -145,9 +177,31 @@ function copyCsr(): void {
   })
 }
 
-function submit(): void {
+async function submit(): Promise<void> {
   if (busy.value || !cert.value) return
   error.value = ''
+  if (backend.isRemote) {
+    if (!canRemoteRenew.value) {
+      error.value = 'UCM 只会续期未吊销的终端实体证书；请使用签发证书重新签发。'
+      return
+    }
+    busy.value = true
+    try {
+      const result = await backend.renewCertificate(cert.value.id, remoteValidityDays.value)
+      ui.closeDialog()
+      ui.openCertDetail(result.id)
+      ui.notify({
+        tone: 'success',
+        title: '证书已由 UCM 续期',
+        detail: `新到期日 ${formatDate(result.notAfter ?? '')} · 序列号 ${shortSerial(result.serial ?? '', 8, 5)}。UCM 沿用现有密钥与主体重新签发了证书。`,
+      })
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : 'UCM 续期失败，请检查 CA 状态与 UCM 策略后重试。'
+    } finally {
+      busy.value = false
+    }
+    return
+  }
   if (!selectedCA.value || !selectedTemplate.value) {
     error.value = '没有可用的签发 CA 或证书模板。'
     return
@@ -189,7 +243,68 @@ function submit(): void {
     :width="680"
     @close="emit('close')"
   >
-    <template v-if="cert">
+    <template v-if="cert && backend.isRemote">
+      <div v-if="cert.revoked" class="notice is-danger">
+        <Ban :size="14" :stroke-width="1.8" />
+        <div>
+          <div class="notice-title">已吊销证书不能通过 UCM 续期</div>
+          <p>
+            证书已于 {{ formatDate(cert.revoked.at, true) }} 吊销（{{ cert.revoked.reasonLabel }}）。请在“新建 → 签发新证书”中重新签发；
+            如果原密钥已经泄露，应生成新密钥，不要沿用旧密钥。
+          </p>
+        </div>
+      </div>
+      <div v-else-if="!remoteLeaf" class="notice is-warning">
+        <TriangleAlert :size="14" :stroke-width="1.8" />
+        <div>
+          <div class="notice-title">CA 证书不支持在此续期</div>
+          <p>CA 证书的更新需要在 UCM 控制台或通过 CA 轮换流程处理，本工作台不会在此调用续期接口。</p>
+        </div>
+      </div>
+
+      <div class="renew-facts">
+        <div><span class="preview-label">当前类型</span><span>{{ cert.type }}</span></div>
+        <div><span class="preview-label">当前到期</span><span>{{ formatDate(cert.notAfter, true) }}（{{ daysUntil(cert.notAfter, now) }} 天）</span></div>
+        <div>
+          <span class="preview-label">当前密钥</span>
+          <span>{{ currentKey ? formatKeyAlgorithm(currentKey.algorithm, currentKey.keySize) : formatKeyAlgorithm(cert.keyAlgorithm, cert.keySize) }}</span>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">UCM 续期参数</div>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">新有效期</span>
+            <select v-model.number="remoteValidityDays" class="select" :disabled="!canRemoteRenew || busy">
+              <option v-for="days in remoteValidityOptions" :key="days" :value="days">{{ days }} 天</option>
+            </select>
+            <span class="field-hint">
+              UCM 将沿用现有密钥、Subject、SAN、签发 CA 与模板重新签发；实际有效期可能受 UCM 策略或 CA 到期时间限制。
+            </span>
+          </label>
+          <div class="field">
+            <span class="field-label">签发 CA / 模板</span>
+            <div class="readonly-value">
+              {{ remoteIssuerCA?.name ?? '未解析的签发 CA' }}{{ remoteTemplate ? ' · ' + remoteTemplate.name : '' }}
+            </div>
+            <span class="field-hint">续期由 UCM 自动沿用当前链与模板；如需更换 CA、模板或主体，请使用“签发新证书”。</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="notice is-info">
+        <Info :size="14" :stroke-width="1.8" />
+        <p>
+          续期通过服务端网关提交给 UCM，不再生成模拟 CSR。UCM 会沿用原密钥签发新证书并赋予新的序列号，原证书保留为历史版本；
+          成功后工作台会自动重新同步。
+        </p>
+      </div>
+
+      <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+    </template>
+
+    <template v-else-if="cert">
       <div v-if="cert.revoked" class="notice is-danger">
         <Ban :size="14" :stroke-width="1.8" />
         <div>
@@ -340,16 +455,24 @@ function submit(): void {
     </div>
 
     <template #footer>
-      <span v-if="cert && !csr" class="footer-hint">生成 CSR 后可确认</span>
+      <span v-if="cert && !csr && !backend.isRemote" class="footer-hint">生成 CSR 后可确认</span>
       <button type="button" class="btn" :disabled="busy" @click="emit('close')">取消</button>
       <button
         type="button"
         class="btn btn-primary"
-        :disabled="busy || !cert || !selectedCA || !selectedTemplate || !csr"
+        :disabled="busy || !cert || (backend.isRemote ? !canRemoteRenew : (!selectedCA || !selectedTemplate || !csr))"
         @click="submit"
       >
         <RefreshCw :size="13" :stroke-width="1.8" />{{
-          cert?.revoked ? '确认重新签发' : mode === 'renew' ? '确认续期' : '确认重新签发'
+          backend.isRemote
+            ? busy
+              ? '正在续期…'
+              : '确认 UCM 续期'
+            : cert?.revoked
+              ? '确认重新签发'
+              : mode === 'renew'
+                ? '确认续期'
+                : '确认重新签发'
         }}
       </button>
     </template>

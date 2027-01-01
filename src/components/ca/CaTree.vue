@@ -15,6 +15,7 @@ import {
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { copyText } from '@/lib/download'
 import {
   CA_STATUS_META,
@@ -29,6 +30,7 @@ import type { CertificateAuthority } from '@/types'
 
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 const now = Date.now()
 
 interface CaRow {
@@ -82,7 +84,7 @@ function canUseKey(ca: CertificateAuthority): boolean {
 
 function canCreateChild(ca: CertificateAuthority): boolean {
   const status = getCAStatus(ca, now)
-  return ca.managed && (status === 'active' || status === 'expiring') && canUseKey(ca) && ca.pathLen > 0
+  return ca.managed && !ca.offline && (status === 'active' || status === 'expiring') && canUseKey(ca) && ca.pathLen > 0
 }
 
 function canSign(ca: CertificateAuthority): boolean {
@@ -92,24 +94,41 @@ function canSign(ca: CertificateAuthority): boolean {
     ca.kind === 'intermediate' &&
     (status === 'active' || status === 'expiring') &&
     canUseKey(ca) &&
+    !ca.offline &&
     getTemplatesForCA(pki.data.templates, ca.id).length > 0
   )
 }
 
 function confirmGenerateCRL(ca: CertificateAuthority): void {
   const pending = getPendingRevocations(pki.data.certificates, ca.id)
+  const remote = backend.isRemote
+  const generated = Boolean(ca.crl.lastGeneratedAt) || ca.crl.number > 0
   ui.requestConfirm({
-    title: '生成 CRL',
-    message: '将立即发布新一版证书吊销列表，待发布的吊销记录会标记为已发布。',
+    title: remote ? '由 UCM 重新生成 CRL' : '生成 CRL',
+    message: remote
+      ? '将通过服务端网关调用 UCM 重新生成该 CA 的 CRL 并发布；编号与下次更新时间以服务端返回为准。'
+      : '将立即发布新一版证书吊销列表，待发布的吊销记录会标记为已发布。',
     details: [
       { label: 'CA', value: ca.name },
-      { label: 'CRL 编号', value: `#${ca.crl.number} → #${ca.crl.number + 1}` },
+      {
+        label: 'CRL 编号',
+        value: remote ? (generated ? `当前 #${ca.crl.number} → UCM 新版本` : '尚未生成 → UCM 首版') : generated ? `#${ca.crl.number} → #${ca.crl.number + 1}` : '#0 → #1',
+      },
       { label: '待发布吊销', value: `${pending.length} 条` },
-      { label: '下次更新', value: '生成后 7 天' },
+      { label: '下次更新', value: remote ? '由 UCM 的 CRL 有效期配置决定' : '生成后 7 天' },
     ],
     tone: 'warning',
     confirmLabel: '生成 CRL',
-    onConfirm: () => {
+    onConfirm: async () => {
+      if (backend.isRemote) {
+        const result = await backend.regenerateCRL(ca.id)
+        ui.notify({
+          tone: 'success',
+          title: `UCM 已重新生成 CRL #${result.number}`,
+          detail: `${ca.name} · UCM 报告的吊销条目 ${result.entries} 条；下次更新 ${formatDate(result.nextUpdateAt, true)}。`,
+        })
+        return
+      }
       const result = pki.generateCRL(ca.id)
       ui.notify({
         tone: 'success',
@@ -170,12 +189,16 @@ function buildMenu(ca: CertificateAuthority): MenuItem[] {
       id: 'generate-crl',
       label: '生成 CRL…',
       icon: RefreshCw,
+      disabled: ca.offline,
+      description: ca.offline ? '离线 CA 不能重新生成 CRL' : undefined,
       onSelect: () => confirmGenerateCRL(ca),
     })
     items.push({
       id: 'ocsp',
       label: '测试 OCSP…',
       icon: ShieldCheck,
+      disabled: backend.isRemote,
+      description: backend.isRemote ? 'UCM 模式不提供本地模拟 OCSP 查询' : undefined,
       onSelect: () => ui.openDialog({ kind: 'ocsp', caId: ca.id }),
     })
     items.push({ separator: true })
@@ -183,6 +206,8 @@ function buildMenu(ca: CertificateAuthority): MenuItem[] {
       id: 'rotate',
       label: '轮换 CA…',
       icon: RotateCcw,
+      disabled: backend.isRemote,
+      description: backend.isRemote ? '请在 UCM 控制台轮换 CA' : undefined,
       onSelect: () => ui.openDialog({ kind: 'rotate-ca', caId: ca.id }),
     })
   } else {
@@ -191,6 +216,8 @@ function buildMenu(ca: CertificateAuthority): MenuItem[] {
         id: 'ocsp',
         label: '测试 OCSP…',
         icon: ShieldCheck,
+        disabled: backend.isRemote,
+        description: backend.isRemote ? 'UCM 模式不提供本地模拟 OCSP 查询' : undefined,
         onSelect: () => ui.openDialog({ kind: 'ocsp', caId: ca.id }),
       },
       { id: 'retired-note', label: '已退役 · 不再用于新签发', disabled: true },
@@ -320,7 +347,9 @@ function onContext(ca: CertificateAuthority, event: MouseEvent): void {
       </section>
     </div>
 
-    <div class="ca-tree-hint">右键 CA 可执行签发、生成 CRL、测试 OCSP 与轮换。</div>
+    <div class="ca-tree-hint">
+      {{ backend.isRemote ? '右键 CA 可签发、创建子 CA 或由 UCM 重新生成 CRL；OCSP 与轮换请在 UCM 控制台操作。' : '右键 CA 可执行签发、生成 CRL、测试 OCSP 与轮换。' }}
+    </div>
 
     <ContextMenu v-if="menu" :x="menu.x" :y="menu.y" :items="menu.items" @close="menu = null" />
   </aside>

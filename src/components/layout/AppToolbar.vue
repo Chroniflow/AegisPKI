@@ -18,12 +18,14 @@ import DropdownMenu from '@/components/ui/DropdownMenu.vue'
 import { useDismiss } from '@/lib/useDismiss'
 import { usePkiStore } from '@/stores/pki'
 import { ALL_COLUMNS, useUiStore } from '@/stores/ui'
-import { filterCertificates, SELECTION_LABELS } from '@/lib/pki'
+import { useBackendStore } from '@/stores/backend'
+import { filterCertificates, selectionDisplayLabel } from '@/lib/pki'
 import type { MenuItem } from '@/lib/menu'
 import type { CertColumnKey } from '@/types'
 
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 
 const newOpen = ref(false)
 const viewOpen = ref(false)
@@ -33,7 +35,7 @@ const viewAnchor = ref<HTMLElement | null>(null)
 useDismiss(newAnchor, () => newOpen.value, () => (newOpen.value = false))
 useDismiss(viewAnchor, () => viewOpen.value, () => (viewOpen.value = false))
 
-const title = computed(() => SELECTION_LABELS[ui.sidebarSelection] ?? '所有证书')
+const title = computed(() => selectionDisplayLabel(ui.sidebarSelection, backend.isRemote))
 
 const filterCount = computed(
   () => ui.filters.trust.length + ui.filters.types.length + ui.filters.keychains.length,
@@ -72,50 +74,57 @@ function isColumnLocked(key: CertColumnKey): boolean {
   return !ui.hiddenColumns.includes(key) && visibleColumnCount.value <= 2
 }
 
-const newItems = computed<MenuItem[]>(() => [
-  {
-    id: 'issue',
-    label: '签发新证书…',
-    icon: FileText,
-    description: '选择中间 CA、模板与有效期',
-    onSelect: () => ui.openDialog({ kind: 'issue' }),
-  },
-  { separator: true },
-  {
-    id: 'new-root',
-    label: '新建根 CA…',
-    icon: Shield,
-    description: '创建自签名信任锚并初始化 CRL / OCSP',
-    onSelect: () => ui.openDialog({ kind: 'new-ca', caKind: 'root' }),
-  },
-  {
-    id: 'new-intermediate',
-    label: '新建中间 CA…',
-    icon: GitBranch,
-    description: '由受管根 CA 签发',
-    onSelect: () => ui.openDialog({ kind: 'new-ca', caKind: 'intermediate' }),
-  },
-  {
-    id: 'new-template',
-    label: '新建签发模板…',
-    icon: SlidersHorizontal,
-    onSelect: () => ui.openDialog({ kind: 'template' }),
-  },
-  { separator: true },
-  {
-    id: 'new-key',
-    label: '生成密钥…',
-    icon: KeyRound,
-    description: '仅创建密钥元数据与模拟公钥',
-    onSelect: () => ui.openDialog({ kind: 'new-key' }),
-  },
-  {
-    id: 'new-policy',
-    label: '新建续期策略…',
-    icon: RefreshCw,
-    onSelect: () => ui.openDialog({ kind: 'policy' }),
-  },
-])
+const newItems = computed<MenuItem[]>(() => {
+  const items: MenuItem[] = [
+    {
+      id: 'issue',
+      label: '签发新证书…',
+      icon: FileText,
+      description: backend.isRemote ? '由 UCM 中间 CA 与模板签发' : '选择中间 CA、模板与有效期',
+      onSelect: () => ui.openDialog({ kind: 'issue' }),
+    },
+    { separator: true },
+    {
+      id: 'new-root',
+      label: '新建根 CA…',
+      icon: Shield,
+      description: backend.isRemote ? '在 UCM 中创建自签名根 CA' : '创建自签名信任锚并初始化 CRL / OCSP',
+      onSelect: () => ui.openDialog({ kind: 'new-ca', caKind: 'root' }),
+    },
+    {
+      id: 'new-intermediate',
+      label: '新建中间 CA…',
+      icon: GitBranch,
+      description: backend.isRemote ? '由 UCM 中的父 CA 签发' : '由受管根 CA 签发',
+      onSelect: () => ui.openDialog({ kind: 'new-ca', caKind: 'intermediate' }),
+    },
+  ]
+  if (!backend.isRemote) {
+    items.push(
+      {
+        id: 'new-template',
+        label: '新建签发模板…',
+        icon: SlidersHorizontal,
+        onSelect: () => ui.openDialog({ kind: 'template' }),
+      },
+      { separator: true },
+      {
+        id: 'new-key',
+        label: '生成密钥…',
+        icon: KeyRound,
+        description: '仅创建密钥元数据与模拟公钥',
+        onSelect: () => ui.openDialog({ kind: 'new-key' }),
+      },
+      {
+        id: 'new-policy',
+        label: '新建续期策略…',
+        icon: RefreshCw,
+        onSelect: () => ui.openDialog({ kind: 'policy' }),
+      },
+    )
+  }
+  return items
+})
 
 function openNew(): void {
   viewOpen.value = false
@@ -178,7 +187,13 @@ function focusTable(): void {
     </label>
 
     <div class="toolbar-actions">
-      <button type="button" class="tb-button" title="导入证书（PEM）" @click="ui.openDialog({ kind: 'import' })">
+      <button
+        type="button"
+        class="tb-button"
+        :disabled="backend.isRemote"
+        :title="backend.isRemote ? 'UCM 模式下请在 UCM 控制台导入证书' : '导入证书（PEM）'"
+        @click="ui.openDialog({ kind: 'import' })"
+      >
         <Upload :size="14" :stroke-width="1.8" />
         导入
       </button>

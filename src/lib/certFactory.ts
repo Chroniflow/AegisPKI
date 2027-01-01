@@ -79,19 +79,28 @@ export function formatEkuList(list: string[]): string {
 export function formatKeyAlgorithm(algorithm: KeyAlgorithm, keySize: number): string {
   if (algorithm === 'RSA') return `RSA ${keySize}`;
   if (algorithm === 'ECDSA') return `ECDSA P-${keySize}`;
-  return 'Ed25519';
+  if (algorithm === 'Ed25519') return 'Ed25519';
+  if (algorithm === 'Ed448') return 'Ed448';
+  if (algorithm === 'ML-DSA') return `ML-DSA-${keySize}`;
+  return '其他算法';
 }
 
 export function signatureAlgorithmFor(algorithm: KeyAlgorithm, keySize: number): string {
   if (algorithm === 'RSA') return keySize >= 4096 ? 'SHA384-RSA' : 'SHA256-RSA';
   if (algorithm === 'ECDSA') return keySize >= 384 ? 'ECDSA-SHA384' : 'ECDSA-SHA256';
-  return 'Ed25519';
+  if (algorithm === 'Ed25519') return 'Ed25519';
+  if (algorithm === 'Ed448') return 'Ed448';
+  if (algorithm === 'ML-DSA') return `ML-DSA-${keySize}`;
+  return 'Unknown';
 }
 
 export function publicKeyAlgorithmFor(algorithm: KeyAlgorithm): string {
   if (algorithm === 'RSA') return 'RSA (rsaEncryption)';
   if (algorithm === 'ECDSA') return 'EC (id-ecPublicKey)';
-  return 'Ed25519';
+  if (algorithm === 'Ed25519') return 'Ed25519';
+  if (algorithm === 'Ed448') return 'Ed448';
+  if (algorithm === 'ML-DSA') return 'ML-DSA';
+  return '其他公钥算法';
 }
 
 export function certificateTypeForCategory(category: TemplateCategory): string {

@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { Copy, Info, KeyRound, LockKeyhole, TriangleAlert } from 'lucide-vue-next'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { copyText } from '@/lib/download'
 import { formatEkuList, formatKeyAlgorithm } from '@/lib/certFactory'
 import { KEY_STATUS_META, PRIVATE_KEY_STATE_META, formatDate } from '@/lib/pki'
@@ -11,6 +12,7 @@ import type { Certificate } from '@/types'
 const props = defineProps<{ cert: Certificate }>()
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 
 const key = computed(
   () =>
@@ -24,11 +26,15 @@ const keyLengthLabel = computed(() => {
   if (!key.value) return '—'
   if (key.value.algorithm === 'RSA') return `${key.value.keySize} 位`
   if (key.value.algorithm === 'ECDSA') return `P-${key.value.keySize} · ${key.value.keySize} 位`
-  return '256 位（Ed25519）'
+  if (key.value.algorithm === 'Ed25519') return '256 位（Ed25519）'
+  if (key.value.algorithm === 'Ed448') return '456 位（Ed448）'
+  if (key.value.algorithm === 'ML-DSA') return `ML-DSA-${key.value.keySize}`
+  return key.value.keySize > 0 ? `${key.value.keySize} 位` : '—'
 })
 
 const storageLabel = computed(() => {
   if (key.value) return key.value.storage
+  if (backend.isRemote) return props.cert.privateKey === 'missing' ? 'UCM 中未找到' : 'UCM 服务器密钥库'
   if (props.cert.privateKey === 'external') return '外部 CA（不在本机）'
   if (props.cert.privateKey === 'missing') return '未找到'
   return props.cert.keychain === '系统根证书' ? '系统根证书存储' : `${props.cert.keychain}钥匙串`
@@ -36,6 +42,7 @@ const storageLabel = computed(() => {
 
 const protectionLabel = computed(() => {
   if (key.value) return key.value.protection
+  if (backend.isRemote) return props.cert.privateKey === 'missing' ? '不适用 · 密钥缺失' : '由 UCM 管理'
   if (props.cert.privateKey === 'external') return '不适用 · 由外部 CA 管理'
   if (props.cert.privateKey === 'missing') return '不适用 · 密钥缺失'
   return '未记录'
@@ -68,13 +75,19 @@ function openKey(): void {
       <span class="key-security-icon"><LockKeyhole :size="17" :stroke-width="1.8" /></span>
       <div>
         <strong>私钥材料保持不可见</strong>
-        <p>Aegis PKI 的普通详情页只展示公钥、算法与保护状态。私钥不会在此显示或导出；原型也不会生成、保存真实私钥。</p>
+        <p v-if="backend.isRemote">
+          UCM 模式下的详情页只展示从 UCM 同步的公钥、算法与保护状态。私钥由 UCM 生成并保管，本工作台与浏览器不会读取、显示或导出私钥。
+        </p>
+        <p v-else>Aegis PKI 的普通详情页只展示公钥、算法与保护状态。私钥不会在此显示或导出；原型也不会生成、保存真实私钥。</p>
       </div>
     </div>
 
     <div v-if="cert.privateKey === 'missing'" class="notice is-warning detail-notice">
       <TriangleAlert :size="14" :stroke-width="1.8" />
-      <p>当前证书缺少关联私钥，无法用于 TLS 握手或代码签名。可在“续期 / 重新签发”中生成新的模拟密钥并重新签发。</p>
+      <p v-if="backend.isRemote">
+        UCM 中该证书没有关联的托管私钥，因此本工作台只能展示证书公开信息。若需要由 UCM 生成并保管新密钥，请在“签发新证书”中重新签发。
+      </p>
+      <p v-else>当前证书缺少关联私钥，无法用于 TLS 握手或代码签名。可在“续期 / 重新签发”中生成新的模拟密钥并重新签发。</p>
     </div>
     <div v-else-if="key && key.status === 'locked'" class="notice is-warning detail-notice">
       <TriangleAlert :size="14" :stroke-width="1.8" />
@@ -151,14 +164,17 @@ function openKey(): void {
 
     <section class="detail-section">
       <div class="detail-section-head">
-        <h3>公钥（模拟）</h3>
-        <button v-if="key" type="button" class="btn btn-sm" @click="copyValue(key.publicKeyPem, '模拟公钥')">
+        <h3>{{ backend.isRemote ? '公钥（来自证书）' : '公钥（模拟）' }}</h3>
+        <button v-if="key" type="button" class="btn btn-sm" :disabled="!key.publicKeyPem" :title="!key.publicKeyPem ? '服务端未提供公钥 PEM（可能缺少 OpenSSL）' : undefined" @click="copyValue(key.publicKeyPem, backend.isRemote ? '公钥' : '模拟公钥')">
           <Copy :size="13" :stroke-width="1.8" />复制公钥
         </button>
       </div>
       <template v-if="key">
-        <pre class="code-block key-pem">{{ key.publicKeyPem }}</pre>
-        <p class="detail-footnote">
+        <pre class="code-block key-pem">{{ key.publicKeyPem || (backend.isRemote ? '服务端未提供公钥 PEM（可能缺少 OpenSSL）。' : '') }}</pre>
+        <p v-if="backend.isRemote" class="detail-footnote">
+          公钥由服务端从 UCM 的真实证书中提取，仅用于展示与核验，不包含任何私钥材料；本工作台不提供签名操作，实际签名由 UCM 完成。
+        </p>
+        <p v-else class="detail-footnote">
           公钥为原型模拟生成的 PEM 文本，仅用于展示密钥元数据与复制流程，不用于真实加密或验签。此处<strong>不包含任何私钥材料</strong>。
         </p>
       </template>
@@ -166,7 +182,7 @@ function openKey(): void {
         <KeyRound :size="18" :stroke-width="1.6" />
         <div>
           <strong>{{ cert.privateKey === 'external' ? '公钥由外部 CA 管理' : '没有可展示的公钥' }}</strong>
-          <p>该证书没有关联的本地模拟密钥记录。</p>
+          <p>{{ backend.isRemote ? 'UCM 中没有该证书的公钥或托管密钥记录。' : '该证书没有关联的本地模拟密钥记录。' }}</p>
         </div>
       </div>
     </section>

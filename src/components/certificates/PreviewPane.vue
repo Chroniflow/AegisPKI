@@ -13,6 +13,7 @@ import {
 } from 'lucide-vue-next'
 import CertGlyph from '@/components/ui/CertGlyph.vue'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import {
   certCanBeRevoked,
   daysUntil,
@@ -21,12 +22,14 @@ import {
   getCertStatus,
   getCertWarnings,
   getEffectiveTrust,
+  keychainDisplayLabel,
   shortSerial,
 } from '@/lib/pki'
 import type { Certificate } from '@/types'
 
 const props = defineProps<{ certs: Certificate[] }>()
 const ui = useUiStore()
+const backend = useBackendStore()
 const now = Date.now()
 
 const single = computed<Certificate | null>(() => (props.certs.length === 1 ? (props.certs[0] ?? null) : null))
@@ -44,7 +47,7 @@ const daysClass = computed(() =>
 const keychainLabel = computed(() => {
   const cert = single.value
   if (!cert) return ''
-  return cert.keychain === '系统根证书' ? '系统根证书' : `${cert.keychain}钥匙串`
+  return keychainDisplayLabel(cert.keychain, backend.isRemote)
 })
 const serialShort = computed(() => (single.value ? shortSerial(single.value.serial, 8, 5) : ''))
 const revocableIds = computed(() => props.certs.filter(certCanBeRevoked).map((cert) => cert.id))
@@ -146,6 +149,8 @@ function clearSelection(): void {
               v-if="single.certKind === 'leaf'"
               type="button"
               class="mini-btn is-primary"
+              :disabled="backend.isRemote && Boolean(single.revoked)"
+              :title="backend.isRemote && single.revoked ? '已吊销证书请在“新建 → 签发新证书”中重新签发' : undefined"
               @click="openRenew(single.id)"
             >
               <RefreshCw :size="12" :stroke-width="1.8" />{{ single.revoked ? '重新签发' : '续期' }}

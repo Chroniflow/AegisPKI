@@ -44,3 +44,6 @@ playwright-report/
 # Local prototype tooling
 .npm-cache/
 qa-artifacts/
+
+# Server-side backend configuration and secrets
+/server/.data/

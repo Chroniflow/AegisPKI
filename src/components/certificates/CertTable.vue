@@ -4,12 +4,14 @@ import { ArrowDown, ArrowUp, Check, ChevronsUpDown, Minus, SearchX } from 'lucid
 import CertGlyph from '@/components/ui/CertGlyph.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import {
   daysUntil,
   EFFECTIVE_TRUST_META,
   formatDate,
   getCertStatus,
   getEffectiveTrust,
+  keychainDisplayLabel,
 } from '@/lib/pki'
 import type { CertColumnKey, Certificate } from '@/types'
 
@@ -20,6 +22,7 @@ const emit = defineEmits<{
 }>()
 
 const ui = useUiStore()
+const backend = useBackendStore()
 const tableWrap = ref<HTMLElement | null>(null)
 const now = Date.now()
 
@@ -41,7 +44,10 @@ const COLUMNS: ColumnDef[] = [
   { key: 'keychain', label: '钥匙串', width: 64 },
 ]
 
-const visibleColumns = computed(() => COLUMNS.filter((column) => !ui.hiddenColumns.includes(column.key)))
+const columns = computed(() =>
+  COLUMNS.map((column) => (column.key === 'keychain' && backend.isRemote ? { ...column, label: 'UCM 分类', width: 74 } : column)),
+)
+const visibleColumns = computed(() => columns.value.filter((column) => !ui.hiddenColumns.includes(column.key)))
 const tableMinWidth = computed(() => 32 + visibleColumns.value.reduce((sum, column) => sum + column.width, 0))
 
 const selectedSet = computed(() => new Set(ui.selectedCertIds))
@@ -96,7 +102,7 @@ function cellTitle(cert: Certificate, key: CertColumnKey): string {
     case 'keyAlgorithm':
       return `${cert.keyAlgorithm} ${cert.keySize}`
     case 'keychain':
-      return cert.keychain
+      return keychainDisplayLabel(cert.keychain, backend.isRemote)
   }
 }
 
@@ -373,7 +379,7 @@ function resetFilters(): void {
               <span class="cell-muted">{{ cert.keyAlgorithm }} {{ cert.keyAlgorithm === 'Ed25519' ? '' : cert.keySize }}</span>
             </template>
             <template v-else-if="column.key === 'keychain'">
-              <span class="cell-muted">{{ cert.keychain }}</span>
+              <span class="cell-muted">{{ keychainDisplayLabel(cert.keychain, backend.isRemote) }}</span>
             </template>
           </td>
         </tr>

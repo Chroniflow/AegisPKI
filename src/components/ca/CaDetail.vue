@@ -19,6 +19,7 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import {
   CA_STATUS_META,
   EFFECTIVE_TRUST_META,
@@ -43,6 +44,7 @@ import type { CASettingsPatch, CaDetailTab, Certificate, CertificateAuthority } 
 const props = defineProps<{ ca: CertificateAuthority }>()
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 const now = Date.now()
 
 const CA_TABS: { key: CaDetailTab; label: string }[] = [
@@ -93,17 +95,25 @@ const canSign = computed(() => {
     props.ca.kind === 'intermediate' &&
     (status === 'active' || status === 'expiring') &&
     canUseKey(props.ca) &&
+    !props.ca.offline &&
     templatesForCA.value.length > 0
   )
 })
 const canCreateChild = computed(() => {
   const status = getCAStatus(props.ca, now)
-  return props.ca.managed && (status === 'active' || status === 'expiring') && canUseKey(props.ca) && props.ca.pathLen > 0
+  return (
+    props.ca.managed &&
+    !props.ca.offline &&
+    (status === 'active' || status === 'expiring') &&
+    canUseKey(props.ca) &&
+    props.ca.pathLen > 0
+  )
 })
-const canRotate = computed(() => props.ca.managed && !props.ca.retired)
-const canGenerateCRL = computed(() => props.ca.managed && !props.ca.retired)
-const canOcspTest = computed(() => props.ca.managed)
-const crlStale = computed(() => daysUntil(props.ca.crl.nextUpdateAt, now) < 0)
+const canRotate = computed(() => props.ca.managed && !props.ca.retired && !backend.isRemote)
+const canGenerateCRL = computed(() => props.ca.managed && !props.ca.retired && !props.ca.offline)
+const canOcspTest = computed(() => props.ca.managed && !backend.isRemote)
+const crlGenerated = computed(() => Boolean(props.ca.crl.lastGeneratedAt) || props.ca.crl.number > 0)
+const crlStale = computed(() => (props.ca.crl.nextUpdateAt ? daysUntil(props.ca.crl.nextUpdateAt, now) < 0 : false))
 
 function openCert(certId: string): void {
   ui.openCertDetail(certId)
@@ -118,10 +128,26 @@ function openNewChild(): void {
 }
 
 function openRotate(): void {
+  if (backend.isRemote) {
+    ui.notify({
+      tone: 'info',
+      title: 'UCM 模式请在 UCM 控制台轮换 CA',
+      detail: '本工作台不会在 UCM 模式下模拟轮换 CA，以免生成与服务端不一致的 CA 数据。',
+    })
+    return
+  }
   ui.openDialog({ kind: 'rotate-ca', caId: props.ca.id })
 }
 
 function openOcsp(): void {
+  if (backend.isRemote) {
+    ui.notify({
+      tone: 'info',
+      title: 'UCM 模式不提供本地模拟 OCSP 查询',
+      detail: '请在 UCM 控制台或使用支持 OCSP 的客户端查询 UCM 响应器；本工作台的 OCSP 查询仅用于本地演示。',
+    })
+    return
+  }
   ui.openDialog({ kind: 'ocsp', caId: props.ca.id })
 }
 
@@ -137,18 +163,33 @@ function selectCA(caId: string): void {
 function confirmGenerateCRL(): void {
   const ca = props.ca
   const pending = pendingRevocations.value.length
+  const remote = backend.isRemote
   ui.requestConfirm({
-    title: '生成 CRL',
-    message: '将立即发布新一版证书吊销列表，待发布的吊销记录会标记为已发布。',
+    title: remote ? '由 UCM 重新生成 CRL' : '生成 CRL',
+    message: remote
+      ? '将通过服务端网关调用 UCM 重新生成该 CA 的 CRL 并发布。UCM 的 CRL 编号与下次更新时间以服务端返回为准。'
+      : '将立即发布新一版证书吊销列表，待发布的吊销记录会标记为已发布。',
     details: [
       { label: 'CA', value: ca.name },
-      { label: 'CRL 编号', value: `#${ca.crl.number} → #${ca.crl.number + 1}` },
+      {
+        label: 'CRL 编号',
+        value: remote ? (crlGenerated.value ? `当前 #${ca.crl.number} → UCM 新版本` : '尚未生成 → UCM 首版') : `#${ca.crl.number} → #${ca.crl.number + 1}`,
+      },
       { label: '待发布吊销', value: `${pending} 条` },
-      { label: '下次更新', value: '生成后 7 天' },
+      { label: '下次更新', value: remote ? '由 UCM 的 CRL 有效期配置决定' : '生成后 7 天' },
     ],
     tone: 'warning',
     confirmLabel: '生成 CRL',
-    onConfirm: () => {
+    onConfirm: async () => {
+      if (backend.isRemote) {
+        const result = await backend.regenerateCRL(ca.id)
+        ui.notify({
+          tone: 'success',
+          title: `UCM 已重新生成 CRL #${result.number}`,
+          detail: `${ca.name} · UCM 报告的吊销条目 ${result.entries} 条；下次更新 ${formatDate(result.nextUpdateAt, true)}。`,
+        })
+        return
+      }
       const result = pki.generateCRL(ca.id)
       ui.notify({
         tone: 'success',
@@ -186,7 +227,7 @@ function readConfig(ca: CertificateAuthority): ConfigDraft {
 const config = ref<ConfigDraft>(readConfig(props.ca))
 const configBaseline = ref<ConfigDraft>(readConfig(props.ca))
 const configError = ref('')
-const configReadOnly = computed(() => !props.ca.managed || Boolean(props.ca.retired))
+const configReadOnly = computed(() => !props.ca.managed || Boolean(props.ca.retired) || backend.isRemote)
 const configDirty = computed(() => {
   const a = { ...config.value, templateIds: [...config.value.templateIds].sort() }
   const b = { ...configBaseline.value, templateIds: [...configBaseline.value.templateIds].sort() }
@@ -213,6 +254,10 @@ function resetConfigDraft(): void {
 function saveConfig(): void {
   if (configReadOnly.value || !configDirty.value) return
   configError.value = ''
+  if (backend.isRemote) {
+    configError.value = 'UCM 模式下 CA 配置由 UCM 管理，本页只读。请在 UCM 控制台修改后重新同步。'
+    return
+  }
   try {
     const patch: CASettingsPatch = {
       pathLen: Number(config.value.pathLen),
@@ -310,7 +355,7 @@ function headerGlyph() {
               type="button"
               class="btn btn-sm"
               :disabled="!canRotate"
-              :title="canRotate ? '生成新的 CA 并退役当前 CA' : '已退役的 CA 不能再次轮换'"
+              :title="canRotate ? '生成新的 CA 并退役当前 CA' : backend.isRemote ? 'UCM 模式下请在 UCM 控制台轮换 CA' : '已退役的 CA 不能再次轮换'"
               @click="openRotate"
             >
               <RotateCcw :size="13" :stroke-width="1.8" />轮换 CA
@@ -340,7 +385,7 @@ function headerGlyph() {
       </div>
       <div class="stat-cell">
         <span class="stat-label">CRL / OCSP</span>
-        <span class="stat-value">CRL #{{ ca.crl.number }}</span>
+        <span class="stat-value">{{ crlGenerated ? `CRL #${ca.crl.number}` : '尚未生成' }}</span>
         <span class="stat-sub">
           {{ ca.managed && !ca.retired ? `待发布 ${pendingRevocations.length} 条 · ` : '' }}OCSP {{ ocspMeta.label }}
         </span>
@@ -499,7 +544,11 @@ function headerGlyph() {
           </dl>
           <div class="notice is-info ca-inline-notice">
             <Info :size="14" :stroke-width="1.8" />
-            <p>CA 私钥材料不会在任何页面显示或导出；此处只展示存储位置、保护方式与模拟状态。</p>
+            <p>
+              {{ backend.isRemote
+                ? '私钥材料由 UCM 保管，本工作台与浏览器不会读取或展示私钥；此处仅展示从 UCM 同步的元数据与保护方式。'
+                : 'CA 私钥材料不会在任何页面显示或导出；此处只展示存储位置、保护方式与模拟状态。' }}
+            </p>
           </div>
         </section>
 
@@ -511,7 +560,7 @@ function headerGlyph() {
           <dl class="kv-grid">
             <div class="kv-item is-span-2">
               <dt>CRL 分发点</dt>
-              <dd class="mono kv-url">{{ ca.crl.distributionPoint }}</dd>
+              <dd class="mono kv-url">{{ ca.crl.distributionPoint || '—' }}</dd>
             </div>
             <div class="kv-item">
               <dt>CRL 下次更新</dt>
@@ -633,13 +682,13 @@ function headerGlyph() {
           <div class="subpanel-head">
             <div>
               <h3 class="subpanel-title">证书吊销列表（CRL）</h3>
-              <p class="subpanel-desc">发布吊销记录并分发到 CRL 分发点（本地模拟）。</p>
+              <p class="subpanel-desc">{{ backend.isRemote ? '通过 UCM 重新生成吊销列表并发布；CRL 编号与更新时间以服务端为准。' : '发布吊销记录并分发到 CRL 分发点（本地模拟）。' }}</p>
             </div>
             <button
               type="button"
               class="btn btn-sm"
               :disabled="!canGenerateCRL"
-              :title="canGenerateCRL ? '发布新一版 CRL' : '外部 CA 或已退役 CA 不可在本地生成 CRL'"
+              :title="canGenerateCRL ? (backend.isRemote ? '由 UCM 重新生成 CRL' : '发布新一版 CRL') : backend.isRemote && ca.offline ? '离线 CA 不能重新生成 CRL' : '外部 CA 或已退役 CA 不可在本地生成 CRL'"
               @click="confirmGenerateCRL"
             >
               <RefreshCw :size="13" :stroke-width="1.8" />生成 CRL
@@ -647,16 +696,16 @@ function headerGlyph() {
           </div>
 
           <dl class="kv-list">
-            <div class="kv-row"><dt>CRL 编号</dt><dd>#{{ ca.crl.number }}</dd></div>
-            <div class="kv-row"><dt>上次生成</dt><dd>{{ formatDate(ca.crl.lastGeneratedAt, true) }}</dd></div>
+            <div class="kv-row"><dt>CRL 编号</dt><dd>{{ crlGenerated ? `#${ca.crl.number}` : '尚未生成' }}</dd></div>
+            <div class="kv-row"><dt>上次生成</dt><dd>{{ crlGenerated ? formatDate(ca.crl.lastGeneratedAt, true) : '—' }}</dd></div>
             <div class="kv-row">
               <dt>下次更新</dt>
               <dd :class="crlStale ? 'text-danger' : ''">
-                {{ formatDate(ca.crl.nextUpdateAt, true) }}
-                <span class="kv-inline-note">{{ crlStale ? `已过期 ${Math.abs(daysUntil(ca.crl.nextUpdateAt, now))} 天` : `${daysUntil(ca.crl.nextUpdateAt, now)} 天后` }}</span>
+                {{ crlGenerated ? formatDate(ca.crl.nextUpdateAt, true) : '—' }}
+                <span v-if="crlGenerated" class="kv-inline-note">{{ crlStale ? `已过期 ${Math.abs(daysUntil(ca.crl.nextUpdateAt, now))} 天` : `${daysUntil(ca.crl.nextUpdateAt, now)} 天后` }}</span>
               </dd>
             </div>
-            <div class="kv-row"><dt>分发点</dt><dd class="mono kv-url">{{ ca.crl.distributionPoint }}</dd></div>
+            <div class="kv-row"><dt>分发点</dt><dd class="mono kv-url">{{ ca.crl.distributionPoint || '—' }}</dd></div>
             <div class="kv-row"><dt>待发布</dt><dd>{{ ca.managed ? `${pendingRevocations.length} 条` : '外部维护' }}</dd></div>
             <div class="kv-row"><dt>已发布</dt><dd>{{ ca.managed ? `${revokedLeaves.length - pendingRevocations.length} 条` : '—' }}</dd></div>
           </dl>
@@ -683,13 +732,13 @@ function headerGlyph() {
           <div class="subpanel-head">
             <div>
               <h3 class="subpanel-title">在线证书状态协议（OCSP）</h3>
-              <p class="subpanel-desc">按证书序列号查询吊销状态，响应由本地模拟生成。</p>
+              <p class="subpanel-desc">{{ backend.isRemote ? 'UCM 模式下本工作台不提供本地模拟 OCSP 查询；响应器配置从 UCM 同步。' : '按证书序列号查询吊销状态，响应由本地模拟生成。' }}</p>
             </div>
             <button
               type="button"
               class="btn btn-sm"
               :disabled="!canOcspTest"
-              :title="canOcspTest ? '向本地 OCSP 响应器查询证书状态' : '外部 CA 不支持本地 OCSP 测试'"
+              :title="canOcspTest ? '向本地 OCSP 响应器查询证书状态' : backend.isRemote ? 'UCM 模式不提供本地模拟 OCSP 查询' : '外部 CA 不支持本地 OCSP 测试'"
               @click="openOcsp"
             >
               <ShieldCheck :size="13" :stroke-width="1.8" />测试 OCSP
@@ -707,10 +756,14 @@ function headerGlyph() {
             </div>
             <div class="kv-row"><dt>最近检查</dt><dd>{{ ca.ocsp.lastCheckedAt ? formatDate(ca.ocsp.lastCheckedAt, true) : '尚未检查' }}</dd></div>
             <div class="kv-row"><dt>24h 请求数</dt><dd class="tabular">{{ ca.ocsp.requests24h.toLocaleString('zh-CN') }}</dd></div>
-            <div class="kv-row"><dt>响应有效期</dt><dd>约 1 小时（模拟）</dd></div>
+            <div class="kv-row"><dt>响应有效期</dt><dd>{{ backend.isRemote ? '由 UCM 配置' : '约 1 小时（模拟）' }}</dd></div>
           </dl>
 
-          <div v-if="!ca.managed" class="notice is-info ca-inline-notice">
+          <div v-if="backend.isRemote" class="notice is-info ca-inline-notice">
+            <Info :size="14" :stroke-width="1.8" />
+            <p>OCSP 查询由 UCM 控制台或支持 OCSP 的客户端完成；本工作台仅展示从 UCM 同步的响应器配置，不发起本地模拟查询。</p>
+          </div>
+          <div v-else-if="!ca.managed" class="notice is-info ca-inline-notice">
             <Globe :size="14" :stroke-width="1.8" />
             <p>外部 CA 的 CRL 与 OCSP 由签发者维护，本工作台只展示其公开信息，不执行生成或签名。</p>
           </div>
@@ -727,7 +780,11 @@ function headerGlyph() {
 
       <!-- Config -->
       <div v-else class="ca-config">
-        <div v-if="!ca.managed" class="notice is-warning">
+        <div v-if="backend.isRemote" class="notice is-info">
+          <Info :size="14" :stroke-width="1.8" />
+          <p>当前 CA 配置从 UCM 同步并在本页只读。请在 UCM 控制台修改 CA 的有效期、路径约束、OCSP 或模板授权，然后在“后端连接”中同步。</p>
+        </div>
+        <div v-else-if="!ca.managed" class="notice is-warning">
           <TriangleAlert :size="14" :stroke-width="1.8" />
           <p>外部 CA 为只读信任锚，不能修改配置。</p>
         </div>
@@ -782,7 +839,7 @@ function headerGlyph() {
                   placeholder="http://ocsp.aegis.internal/…"
                   :disabled="configReadOnly"
                 />
-                <span class="field-hint">用于展示与模拟查询，不会发起真实网络请求。</span>
+                <span class="field-hint">{{ backend.isRemote ? 'UCM 模式下来自 UCM 的响应器配置，此处只读。' : '用于展示与模拟查询，不会发起真实网络请求。' }}</span>
               </label>
             </div>
 

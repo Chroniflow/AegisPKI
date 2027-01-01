@@ -4,6 +4,7 @@ import { FileText, Info, TriangleAlert } from 'lucide-vue-next'
 import Modal from '@/components/ui/AppModal.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import {
   certificateTypeForCategory,
   formatEkuList,
@@ -17,6 +18,7 @@ const props = defineProps<{ caId?: string; templateId?: string }>()
 const emit = defineEmits<{ close: [] }>()
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 const now = Date.now()
 
 const eligibleCAs = computed<CertificateAuthority[]>(() =>
@@ -24,7 +26,7 @@ const eligibleCAs = computed<CertificateAuthority[]>(() =>
     if (!ca.managed || ca.kind !== 'intermediate') return false
     const status = getCAStatus(ca, now)
     if (status !== 'active' && status !== 'expiring') return false
-    if (ca.privateKeyState === 'missing' || ca.privateKeyState === 'external') return false
+    if (ca.privateKeyState === 'missing' || ca.privateKeyState === 'external' || ca.offline) return false
     return getTemplatesForCA(pki.data.templates, ca.id).length > 0
   }),
 )
@@ -128,7 +130,7 @@ function parseSan(): string[] {
   return []
 }
 
-function submit(): void {
+async function submit(): Promise<void> {
   if (busy.value) return
   error.value = ''
   if (!selectedCA.value || !selectedTemplate.value) {
@@ -139,24 +141,43 @@ function submit(): void {
   const ca = selectedCA.value
   const template = selectedTemplate.value
   try {
-    const result = pki.issueCertificate({
-      caId: ca.id,
-      templateId: template.id,
-      commonName: form.value.commonName,
-      organization: form.value.organization,
-      organizationalUnit: form.value.organizationalUnit,
-      country: form.value.country,
-      san: parseSan(),
-      validityDays: validityDays.value,
-      keychain: form.value.keychain,
-    })
+    let certId: string
+    if (backend.isRemote) {
+      const result = await backend.issueCertificate({
+        caId: ca.id,
+        templateId: template.id,
+        commonName: form.value.commonName,
+        organization: form.value.organization,
+        organizationalUnit: form.value.organizationalUnit,
+        country: form.value.country,
+        san: parseSan(),
+        validityDays: validityDays.value,
+        keyAlgorithm: template.keyAlgorithm,
+        keySize: template.keySize,
+      })
+      certId = result.id
+    } else {
+      certId = pki.issueCertificate({
+        caId: ca.id,
+        templateId: template.id,
+        commonName: form.value.commonName,
+        organization: form.value.organization,
+        organizationalUnit: form.value.organizationalUnit,
+        country: form.value.country,
+        san: parseSan(),
+        validityDays: validityDays.value,
+        keychain: form.value.keychain,
+      }).certId
+    }
     ui.closeDialog()
     ui.selectSidebar('all')
-    ui.openCertDetail(result.certId)
+    ui.openCertDetail(certId)
     ui.notify({
       tone: 'success',
-      title: '证书已签发',
-      detail: `${form.value.commonName.trim()} · 由「${ca.name}」使用「${template.name}」签发，有效期 ${validityDays.value} 天。`,
+      title: backend.isRemote ? '证书已由 UCM 签发' : '证书已签发',
+      detail: backend.isRemote
+        ? `${form.value.commonName.trim()} · 由 UCM 的「${ca.name}」使用「${template.name}」签发，有效期 ${validityDays.value} 天。私钥保留在 UCM 服务端。`
+        : `${form.value.commonName.trim()} · 由「${ca.name}」使用「${template.name}」签发，有效期 ${validityDays.value} 天。`,
     })
   } catch (err) {
     error.value = err instanceof Error ? err.message : '签发失败，请检查参数后重试。'
@@ -169,7 +190,7 @@ function submit(): void {
 <template>
   <Modal
     title="签发证书"
-    subtitle="使用中间 CA 与签发模板生成新的终端实体证书（本地模拟）。"
+    :subtitle="backend.isRemote ? '由 UCM 后端使用所选中间 CA 与模板签发真实 X.509 证书。' : '使用中间 CA 与签发模板生成新的终端实体证书（本地模拟）。'"
     :icon="FileText"
     :width="680"
     :dismissable="!busy"
@@ -212,7 +233,7 @@ function submit(): void {
             <span class="field-hint">自签发起生效；到期前 30 天进入“即将到期”列表。</span>
           </label>
 
-          <label class="field">
+          <label v-if="!backend.isRemote" class="field">
             <span class="field-label">目标钥匙串</span>
             <select v-model="form.keychain" class="select">
               <option value="登录">登录钥匙串</option>
@@ -282,15 +303,20 @@ function submit(): void {
           </div>
         </div>
         <div class="issue-preview-tags">
-          <span v-if="selectedTemplate" class="tag">{{ formatKeyAlgorithm(selectedTemplate.keyAlgorithm, selectedTemplate.keySize) }}</span>
-          <span class="tag">{{ validityDays }} 天</span>
-          <span class="tag">{{ form.keychain }}钥匙串</span>
+              <span v-if="selectedTemplate" class="tag">{{ formatKeyAlgorithm(selectedTemplate.keyAlgorithm, selectedTemplate.keySize) }}</span>
+              <span class="tag">{{ validityDays }} 天</span>
+              <span v-if="!backend.isRemote" class="tag">{{ form.keychain }}钥匙串</span>
+              <span v-else class="tag">UCM 托管私钥</span>
         </div>
       </div>
 
       <div class="notice is-info">
         <Info :size="14" :stroke-width="1.8" />
-        <p>
+        <p v-if="backend.isRemote">
+          签发请求经服务端网关发送给 UCM：由所选 CA 与模板在 UCM 中生成密钥并签发证书，私钥保留在 UCM
+          服务端。签发成功后工作台会重新同步 UCM 数据；此操作会真实写入 UCM 的证书与审计记录。
+        </p>
+        <p v-else>
           签发为本地模拟：会新增一条模拟证书与密钥元数据、写入审计日志，并让新证书继承所选 CA
           的信任链。不会生成或保存真实密钥。
         </p>
@@ -304,7 +330,11 @@ function submit(): void {
         <TriangleAlert :size="14" :stroke-width="1.8" />
         <div>
           <div class="notice-title">没有可用的签发 CA</div>
-          <p>需要至少一个处于活动状态、私钥可用且已授权签发模板的中间 CA。请先在 CA 管理中创建中间 CA。</p>
+          <p>
+            {{ backend.isRemote
+              ? '需要 UCM 中至少一个处于活动状态且持有私钥的中间 CA。请先在 UCM 控制台或本工作台“CA 管理”中创建中间 CA。'
+              : '需要至少一个处于活动状态、私钥可用且已授权签发模板的中间 CA。请先在 CA 管理中创建中间 CA。' }}
+          </p>
         </div>
       </div>
     </template>

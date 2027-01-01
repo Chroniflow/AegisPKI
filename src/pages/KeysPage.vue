@@ -18,6 +18,7 @@ import ContextMenu from '@/components/ui/ContextMenu.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { copyText } from '@/lib/download'
 import { formatKeyAlgorithm } from '@/lib/certFactory'
 import { KEY_STATUS_META, formatDate, getKeyStats } from '@/lib/pki'
@@ -26,6 +27,7 @@ import type { KeyRecord, KeyStatus } from '@/types'
 
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 
 const search = ref('')
 const statusFilter = ref<'all' | KeyStatus>('all')
@@ -125,10 +127,18 @@ function openLinked(key = selectedKey.value): void {
 
 function copyPublicKey(key = selectedKey.value): void {
   if (!key) return
+  if (!key.publicKeyPem) {
+    ui.notify({
+      tone: 'warning',
+      title: '没有可复制的公钥',
+      detail: '服务端未能从证书中提取公钥 PEM（可能缺少 OpenSSL），但 UCM 中的密钥仍然可用。',
+    })
+    return
+  }
   void copyText(key.publicKeyPem).then((ok) => {
     ui.notify({
       tone: ok ? 'success' : 'warning',
-      title: ok ? '已复制模拟公钥' : '复制失败',
+      title: ok ? (backend.isRemote ? '已复制公钥' : '已复制模拟公钥') : '复制失败',
       detail: ok ? `「${key.name}」的公钥 PEM 已复制；其中不包含私钥。` : '浏览器未授予剪贴板权限，请手动选择文本复制。',
     })
   })
@@ -136,6 +146,14 @@ function copyPublicKey(key = selectedKey.value): void {
 
 function requestRotate(key = selectedKey.value): void {
   if (!key) return
+  if (backend.isRemote) {
+    ui.notify({
+      tone: 'info',
+      title: 'UCM 模式请在 UCM 控制台管理密钥',
+      detail: '本工作台不会在 UCM 模式下轮换或生成密钥，以免产生与 UCM 不一致的密钥元数据。',
+    })
+    return
+  }
   if (key.scope === 'CA 私钥') {
     ui.notify({ tone: 'info', title: 'CA 私钥需要轮换 CA', detail: '请前往 CA 管理，使用“轮换 CA”生成新的 CA 证书、密钥与 CRL/OCSP 配置。' })
     return
@@ -166,6 +184,14 @@ function requestRotate(key = selectedKey.value): void {
 
 function requestToggleLock(key = selectedKey.value): void {
   if (!key) return
+  if (backend.isRemote) {
+    ui.notify({
+      tone: 'info',
+      title: 'UCM 模式请在 UCM 控制台管理密钥',
+      detail: 'UCM 模式下密钥由服务端管理，本工作台仅展示同步的元数据与公开公钥。',
+    })
+    return
+  }
   if (key.status !== 'active' && key.status !== 'locked') return
   const locking = key.status === 'active'
   ui.requestConfirm({
@@ -217,8 +243,14 @@ function buildMenu(key: KeyRecord): MenuItem[] {
       id: 'rotate',
       label: '轮换密钥…',
       icon: RefreshCw,
-      disabled: !canRotate,
-      description: key.scope === 'CA 私钥' ? 'CA 私钥请使用“轮换 CA”' : key.status !== 'active' ? '仅活动密钥可轮换' : undefined,
+      disabled: !canRotate || backend.isRemote,
+      description: backend.isRemote
+        ? 'UCM 模式下请在 UCM 控制台轮换密钥'
+        : key.scope === 'CA 私钥'
+          ? 'CA 私钥请使用“轮换 CA”'
+          : key.status !== 'active'
+            ? '仅活动密钥可轮换'
+            : undefined,
       onSelect: () => {
         selectKey(key)
         requestRotate(key)
@@ -228,14 +260,15 @@ function buildMenu(key: KeyRecord): MenuItem[] {
       id: 'lock',
       label: key.status === 'locked' ? '解锁密钥…' : '锁定密钥…',
       icon: key.status === 'locked' ? Unlock : Lock,
-      disabled: !canLock,
+      disabled: !canLock || backend.isRemote,
+      description: backend.isRemote ? 'UCM 模式下密钥由 UCM 服务端管理' : undefined,
       onSelect: () => {
         selectKey(key)
         requestToggleLock(key)
       },
     },
     { separator: true },
-    { id: 'copy', label: '复制模拟公钥', icon: Copy, onSelect: () => copyPublicKey(key) },
+    { id: 'copy', label: backend.isRemote ? '复制公钥' : '复制模拟公钥', icon: Copy, onSelect: () => copyPublicKey(key) },
   )
   return items
 }
@@ -258,10 +291,16 @@ function clearFilters(): void {
     <header class="toolbar page-toolbar">
       <div class="toolbar-heading">
         <h1 class="toolbar-title">密钥库</h1>
-        <span class="toolbar-sub">密钥元数据、存储位置与保护状态 · 不显示、不导出私钥</span>
+        <span class="toolbar-sub">{{ backend.isRemote ? '从 UCM 同步的密钥元数据 · 只读 · 不显示、不导出私钥' : '密钥元数据、存储位置与保护状态 · 不显示、不导出私钥' }}</span>
       </div>
       <div class="toolbar-actions">
-        <button type="button" class="btn btn-sm btn-primary" @click="ui.openDialog({ kind: 'new-key' })">
+        <button
+          type="button"
+          class="btn btn-sm btn-primary"
+          :disabled="backend.isRemote"
+          :title="backend.isRemote ? 'UCM 模式下请在 UCM 控制台生成或导入密钥' : undefined"
+          @click="ui.openDialog({ kind: 'new-key' })"
+        >
           <Plus :size="13" :stroke-width="1.9" />生成密钥
         </button>
       </div>
@@ -269,7 +308,8 @@ function clearFilters(): void {
 
     <div class="ops-security-strip">
       <LockKeyhole :size="14" :stroke-width="1.8" />
-      <span><strong>私钥材料不可见、不可导出。</strong>此处仅展示算法、用途、存储位置、保护方式与模拟公钥；所有密钥与保护方式均为本地模拟数据。</span>
+      <span v-if="backend.isRemote"><strong>私钥材料由 UCM 保管，不可见、不可导出。</strong>此处仅展示从 UCM 同步的密钥元数据、保护方式与公开公钥；本工作台不会在 UCM 模式下锁定、轮换或生成密钥。</span>
+      <span v-else><strong>私钥材料不可见、不可导出。</strong>此处仅展示算法、用途、存储位置、保护方式与模拟公钥；所有密钥与保护方式均为本地模拟数据。</span>
     </div>
 
     <div class="ops-stat-strip">
@@ -277,7 +317,7 @@ function clearFilters(): void {
       <div class="ops-stat-cell"><span>活动</span><strong>{{ stats.active }}</strong><small>可立即用于签名与握手</small></div>
       <div class="ops-stat-cell"><span>已锁定</span><strong :class="{ 'text-warning': stats.locked > 0 }">{{ stats.locked }}</strong><small>需解锁后才能使用</small></div>
       <div class="ops-stat-cell"><span>缺失</span><strong :class="{ 'text-danger': stats.missing > 0 }">{{ stats.missing }}</strong><small>无法用于签名或握手</small></div>
-      <div class="ops-stat-cell"><span>HSM / 硬件保护</span><strong>{{ stats.hsm }}</strong><small>包含 PKCS#11 与 TPM 模拟</small></div>
+      <div class="ops-stat-cell"><span>HSM / 硬件保护</span><strong>{{ stats.hsm }}</strong><small>{{ backend.isRemote ? '来自 UCM 的密钥元数据' : '包含 PKCS#11 与 TPM 模拟' }}</small></div>
     </div>
 
     <div class="keys-layout">
@@ -396,6 +436,15 @@ function clearFilters(): void {
             </span>
           </button>
 
+          <div v-if="backend.isRemote" class="notice is-info key-inspector-notice">
+            <ShieldCheck :size="14" :stroke-width="1.8" />
+            <p>
+              密钥由 UCM 生成与保管。本工作台仅展示同步的元数据与公开公钥，不执行锁定、轮换或生成密钥；
+              CA 私钥的轮换与保护方式调整请在 UCM 控制台完成。
+            </p>
+          </div>
+
+          <template v-if="!backend.isRemote">
           <div v-if="selectedKey.status === 'missing'" class="notice is-warning key-inspector-notice">
             <TriangleAlert :size="14" :stroke-width="1.8" />
             <p>密钥材料缺失，无法用于签名或握手。可以为关联证书重新签发以生成新密钥，或移除该记录。</p>
@@ -412,6 +461,7 @@ function clearFilters(): void {
             <ShieldCheck :size="14" :stroke-width="1.8" />
             <p>CA 私钥的轮换需通过“轮换 CA”完成，以确保同时生成新的 CA 证书、CRL 与 OCSP 配置。</p>
           </div>
+          </template>
 
           <dl class="kv-list key-meta">
             <div class="kv-row"><dt>算法</dt><dd>{{ formatKeyAlgorithm(selectedKey.algorithm, selectedKey.keySize) }}</dd></div>
@@ -441,6 +491,7 @@ function clearFilters(): void {
 
           <div class="key-action-grid">
             <button
+              v-if="!backend.isRemote"
               type="button"
               class="btn btn-sm"
               :disabled="selectedKey.scope === 'CA 私钥' || selectedKey.status !== 'active'"
@@ -450,6 +501,7 @@ function clearFilters(): void {
               <RefreshCw :size="13" :stroke-width="1.8" />轮换密钥
             </button>
             <button
+              v-if="!backend.isRemote"
               type="button"
               class="btn btn-sm"
               :disabled="selectedKey.status !== 'active' && selectedKey.status !== 'locked'"
@@ -464,9 +516,13 @@ function clearFilters(): void {
           </div>
 
           <details class="key-public-details">
-            <summary>查看模拟公钥（PEM）</summary>
-            <pre class="code-block key-public-pre">{{ selectedKey.publicKeyPem }}</pre>
-            <p class="detail-footnote">公钥为模拟生成，不包含私钥材料，不能用于真实加密或验签。</p>
+            <summary>{{ backend.isRemote ? '查看公钥（PEM）' : '查看模拟公钥（PEM）' }}</summary>
+            <pre class="code-block key-public-pre">{{ selectedKey.publicKeyPem || '服务端未提供公钥 PEM（可能缺少 OpenSSL）。' }}</pre>
+            <p class="detail-footnote">
+              {{ backend.isRemote
+                ? '公钥由服务端从真实证书中提取，不包含私钥材料；可用于核验密钥是否匹配，但本工作台不提供签名操作。'
+                : '公钥为模拟生成，不包含私钥材料，不能用于真实加密或验签。' }}
+            </p>
           </details>
         </template>
         <EmptyState

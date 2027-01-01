@@ -8,10 +8,12 @@ import CrlBoard from '@/components/ca/CrlBoard.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { getCAStatus, getTemplatesForCA } from '@/lib/pki'
 
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 const now = Date.now()
 
 const selectedCA = computed(() => pki.data.cas.find((ca) => ca.id === ui.selectedCAId) ?? pki.data.cas[0] ?? null)
@@ -19,6 +21,7 @@ const managedCount = computed(() => pki.data.cas.filter((ca) => ca.managed).leng
 const issuableCAs = computed(() =>
   pki.data.cas.filter((ca) => {
     if (!ca.managed || ca.kind !== 'intermediate') return false
+    if (ca.offline) return false
     const status = getCAStatus(ca, now)
     if (status !== 'active' && status !== 'expiring') return false
     if (ca.privateKeyState === 'missing' || ca.privateKeyState === 'external') return false
@@ -36,7 +39,7 @@ function openIssue(): void {
     <header class="toolbar page-toolbar">
       <div class="toolbar-heading">
         <h1 class="toolbar-title">CA 管理</h1>
-        <span class="toolbar-sub">证书颁发机构、签发策略与吊销服务</span>
+        <span class="toolbar-sub">{{ backend.isRemote ? 'UCM 中的证书颁发机构、模板与吊销服务 · 本地只读管理' : '证书颁发机构、签发策略与吊销服务' }}</span>
       </div>
       <div class="toolbar-actions">
         <button type="button" class="btn btn-sm" @click="ui.openDialog({ kind: 'new-ca', caKind: 'root' })">
@@ -45,7 +48,13 @@ function openIssue(): void {
         <button type="button" class="btn btn-sm" @click="ui.openDialog({ kind: 'new-ca', caKind: 'intermediate' })">
           <GitBranch :size="13" :stroke-width="1.8" />新建中间 CA
         </button>
-        <button type="button" class="btn btn-sm" @click="ui.openDialog({ kind: 'template' })">
+        <button
+          type="button"
+          class="btn btn-sm"
+          :disabled="backend.isRemote"
+          :title="backend.isRemote ? 'UCM 模式下请在 UCM 控制台管理签发模板' : undefined"
+          @click="ui.openDialog({ kind: 'template' })"
+        >
           <SlidersHorizontal :size="13" :stroke-width="1.8" />新建模板
         </button>
         <button

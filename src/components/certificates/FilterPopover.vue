@@ -2,17 +2,20 @@
 import { computed } from 'vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import {
   EFFECTIVE_TRUST_META,
   getEffectiveTrust,
   getKeychainOptions,
   getTypeOptions,
+  keychainDisplayLabel,
 } from '@/lib/pki'
 import type { EffectiveTrust, KeychainName } from '@/types'
 
 const emit = defineEmits<{ close: [] }>()
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 
 const trustOptions = (Object.keys(EFFECTIVE_TRUST_META) as EffectiveTrust[]).map((value) => ({
   value,
@@ -88,7 +91,7 @@ function toggleKeychain(value: KeychainName): void {
     </div>
 
     <div class="filter-section">
-      <div class="filter-section-head">钥匙串</div>
+      <div class="filter-section-head">{{ backend.isRemote ? 'UCM 分类' : '钥匙串' }}</div>
       <div class="filter-options">
         <label v-for="keychain in keychainOptions" :key="keychain" class="filter-option">
           <input
@@ -96,7 +99,7 @@ function toggleKeychain(value: KeychainName): void {
             :checked="ui.filters.keychains.includes(keychain)"
             @change="toggleKeychain(keychain)"
           />
-          <span>{{ keychain }}</span>
+          <span>{{ keychainDisplayLabel(keychain, backend.isRemote) }}</span>
           <span class="filter-option-count">{{ keychainCount(keychain) }}</span>
         </label>
       </div>

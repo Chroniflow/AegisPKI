@@ -4,6 +4,7 @@ import { Binary, Download, FileText, Info, LockKeyhole, Package, TriangleAlert }
 import Modal from '@/components/ui/AppModal.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { downloadBlob, fileTimestamp, sanitizeFilename } from '@/lib/download'
 import { getChainCertificates } from '@/lib/pki'
 import { makeDerPlaceholder, makePkcs7Pem, makePkcs12Bytes } from '@/lib/certFactory'
@@ -13,6 +14,7 @@ const props = defineProps<{ certIds: string[] }>()
 const emit = defineEmits<{ close: [] }>()
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 
 type ExportFormat = 'pem' | 'der' | 'p7b' | 'p12'
 
@@ -66,6 +68,7 @@ const format = ref<ExportFormat>('pem')
 const includeChain = ref(true)
 const includeKey = ref(false)
 const error = ref('')
+const busy = ref(false)
 
 const selectedCerts = computed<Certificate[]>(() => {
   const byId = new Map(pki.data.certificates.map((cert) => [cert.id, cert]))
@@ -80,7 +83,14 @@ const chainCerts = computed<Certificate[]>(() => {
 })
 
 function isFormatDisabled(value: ExportFormat): boolean {
+  if (backend.isRemote && value === 'p12') return true
+  if (backend.isRemote && value === 'p7b') return !single.value
   return !single.value && (value === 'der' || value === 'p12')
+}
+
+function disabledReason(value: ExportFormat): string {
+  if (backend.isRemote && value === 'p12') return 'UCM 模式不可用 · 不在浏览器导出私钥'
+  return '批量导出不可用'
 }
 
 function firstLines(text: string, lineCount: number): string {
@@ -107,6 +117,31 @@ function buildPayload(value: ExportFormat): ExportPayload {
   if (isFormatDisabled(value)) throw new Error('批量导出仅支持 PEM 与 PKCS#7 打包。')
   const stamp = fileTimestamp()
   const basename = single.value ? sanitizeFilename(cert.name) : `aegis-certificates-${stamp}`
+  if (backend.isRemote) {
+    if (value === 'pem') {
+      const text = certs.map((item) => item.pem).join('\n')
+      return {
+        filename: `${basename}.pem`,
+        blob: new Blob([text], { type: 'application/x-pem-file' }),
+        preview: firstLines(text, 9),
+      }
+    }
+    if (value === 'der') {
+      return {
+        filename: `${basename}.der`,
+        blob: new Blob([], { type: 'application/pkix-cert' }),
+        preview: `真实 DER 编码将在点击导出时由 UCM 生成并下载。\nsubject=${cert.subject}\nserial=${cert.serial}`,
+      }
+    }
+    if (value === 'p7b') {
+      return {
+        filename: `${basename}.p7b`,
+        blob: new Blob([], { type: 'application/x-pkcs7-certificates' }),
+        preview: `PKCS#7 证书包将在点击导出时由 UCM 生成并下载。\n${includeChain.value ? '包含证书链（叶证书、中间 CA 与根 CA，以 UCM 实际打包为准）。' : '仅包含所选证书。'}`,
+      }
+    }
+    throw new Error('UCM 模式不支持导出 PKCS#12（包含私钥）。')
+  }
   switch (value) {
     case 'pem': {
       const text = certs.map((item) => item.pem).join('\n')
@@ -152,8 +187,50 @@ const payload = computed<ExportPayload | null>(() => {
   }
 })
 
-function submit(): void {
+async function submit(): Promise<void> {
+  if (busy.value) return
   error.value = ''
+  if (backend.isRemote) {
+    busy.value = true
+    try {
+      const cert = firstCert.value
+      if (!cert) throw new Error('未找到可导出的证书。')
+      let filename = ''
+      let blob: Blob
+      if (format.value === 'pem') {
+        if (single.value) {
+          const exported = await backend.downloadExport(cert.id, 'pem', false)
+          filename = exported.filename
+          blob = exported.blob
+        } else {
+          blob = await backend.exportPemBundle(selectedCerts.value.map((item) => item.id))
+          filename = `aegis-certificates-${fileTimestamp()}.pem`
+        }
+      } else if (format.value === 'der') {
+        const exported = await backend.downloadExport(cert.id, 'der', false)
+        filename = exported.filename
+        blob = exported.blob
+      } else if (format.value === 'p7b') {
+        const exported = await backend.downloadExport(cert.id, 'p7b', includeChain.value)
+        filename = exported.filename
+        blob = exported.blob
+      } else {
+        throw new Error('UCM 模式不支持导出 PKCS#12（包含私钥）；请改用 PEM、DER 或 PKCS#7。')
+      }
+      downloadBlob(filename, blob)
+      ui.notify({
+        tone: 'success',
+        title: '已从 UCM 导出证书',
+        detail: `${filename} · ${FORMAT_LABELS[format.value]}（仅证书与公开链，不含私钥）。`,
+      })
+      emit('close')
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : 'UCM 导出失败，请重试。'
+    } finally {
+      busy.value = false
+    }
+    return
+  }
   try {
     const built = buildPayload(format.value)
     downloadBlob(built.filename, built.blob)
@@ -217,7 +294,7 @@ function submit(): void {
               <span class="format-ext">{{ option.ext }}</span>
             </span>
             <span class="format-desc">
-              {{ isFormatDisabled(option.value) ? '批量导出不可用' : option.description }}
+              {{ isFormatDisabled(option.value) ? disabledReason(option.value) : option.description }}
             </span>
           </span>
         </label>
@@ -249,11 +326,23 @@ function submit(): void {
       </div>
     </div>
 
+    <div v-if="backend.isRemote" class="notice is-info">
+      <Info :size="14" :stroke-width="1.8" />
+      <div>
+        <div class="notice-title">UCM 导出仅包含公开证书</div>
+        <p>
+          UCM 模式下可导出 PEM、DER 与 PKCS#7（含证书链）。私钥始终保留在 UCM 服务端，本工作台不会请求或下载私钥；
+          如需部署包含私钥的容器，请在 UCM 控制台或受控部署流程中操作。
+        </p>
+      </div>
+    </div>
+
     <div v-if="format === 'p12'" class="notice is-warning">
       <TriangleAlert :size="14" :stroke-width="1.8" />
       <div>
-        <div class="notice-title">PKCS#12 为模拟占位容器</div>
-        <p>不会生成真实的 PKCS#12 结构、密码保护或私钥；下载的文件只包含说明文本与模拟元数据。</p>
+        <div class="notice-title">{{ backend.isRemote ? 'UCM 模式不支持 PKCS#12 导出' : 'PKCS#12 为模拟占位容器' }}</div>
+        <p v-if="backend.isRemote">为保护私钥，本工作台在连接 UCM 时禁用包含私钥的 PKCS#12 导出。</p>
+        <p v-else>不会生成真实的 PKCS#12 结构、密码保护或私钥；下载的文件只包含说明文本与模拟元数据。</p>
       </div>
     </div>
 
@@ -261,7 +350,7 @@ function submit(): void {
       <div class="export-preview-head">
         <span class="export-filename mono">{{ payload?.filename ?? '—' }}</span>
         <span class="tag">{{ FORMAT_LABELS[format] }}</span>
-        <span class="export-preview-note">模拟内容预览</span>
+        <span class="export-preview-note">{{ backend.isRemote ? 'UCM 导出预览' : '模拟内容预览' }}</span>
       </div>
       <pre class="code-block export-pre">{{ payload?.preview }}</pre>
     </div>
@@ -270,8 +359,8 @@ function submit(): void {
 
     <template #footer>
       <button type="button" class="btn" @click="emit('close')">取消</button>
-      <button type="button" class="btn btn-primary" :disabled="!payload" @click="submit">
-        <Download :size="13" :stroke-width="1.8" />导出 {{ FORMAT_LABELS[format] }}
+      <button type="button" class="btn btn-primary" :disabled="!payload || busy" @click="submit">
+        <Download :size="13" :stroke-width="1.8" />{{ busy ? '正在导出…' : `导出 ${FORMAT_LABELS[format]}` }}
       </button>
     </template>
   </Modal>

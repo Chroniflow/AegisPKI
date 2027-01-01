@@ -62,11 +62,13 @@ export interface TrustUpdateResult {
 }
 
 export const usePkiStore = defineStore('pki', () => {
+  const source = ref<'demo' | 'remote'>('demo');
   const data = ref<AppData>(loadInitialData());
 
   watch(
     data,
     (value) => {
+      if (source.value !== 'demo') return;
       try {
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
       } catch {
@@ -168,7 +170,20 @@ export const usePkiStore = defineStore('pki', () => {
   }
 
   function resetDemo(): void {
+    if (source.value !== 'demo') return;
     data.value = createSeedData();
+  }
+
+  /** 切换到 UCM 等真实后端时，使用其快照替换内存数据；不写入本地演示数据。 */
+  function loadRemote(next: AppData): void {
+    source.value = 'remote';
+    data.value = next;
+  }
+
+  /** 断开真实后端后恢复本地演示数据。 */
+  function restoreDemo(): void {
+    source.value = 'demo';
+    data.value = loadInitialData();
   }
 
   function logAudit(input: AuditInput): void {
@@ -176,6 +191,7 @@ export const usePkiStore = defineStore('pki', () => {
   }
 
   return {
+    source,
     data,
     revokeCertificates,
     applyTrustSettings,
@@ -199,6 +215,8 @@ export const usePkiStore = defineStore('pki', () => {
     togglePolicy,
     runPolicy,
     resetDemo,
+    loadRemote,
+    restoreDemo,
     logAudit,
   };
 });

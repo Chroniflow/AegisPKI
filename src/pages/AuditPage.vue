@@ -4,12 +4,14 @@ import { ChevronDown, ChevronRight, Download, ScrollText, Search, SearchX } from
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { downloadText, fileTimestamp } from '@/lib/download'
 import { AUDIT_CATEGORY_META, formatDateTime } from '@/lib/pki'
 import type { AuditCategory, AuditEntry } from '@/types'
 
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 
 const search = ref('')
 const categoryFilter = ref<'all' | AuditCategory>('all')
@@ -101,7 +103,7 @@ function exportCsv(): void {
     <header class="toolbar page-toolbar">
       <div class="toolbar-heading">
         <h1 class="toolbar-title">审计日志</h1>
-        <span class="toolbar-sub">记录所有模拟操作、信任变更、签发、吊销与自动化执行</span>
+        <span class="toolbar-sub">{{ backend.isRemote ? '从 UCM 同步的真实审计记录 · 签发、吊销、CRL、账户与自动化操作' : '记录所有模拟操作、信任变更、签发、吊销与自动化执行' }}</span>
       </div>
       <div class="toolbar-actions">
         <button type="button" class="btn btn-sm" :disabled="filteredAudit.length === 0" @click="exportCsv">

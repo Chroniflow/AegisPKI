@@ -1,0 +1,36 @@
+services:
+  ucm:
+    image: neyslim/ultimate-ca-manager:latest
+    container_name: ucm-aegis
+    restart: unless-stopped
+    ports:
+      # Aegis PKI 约定的 UCM 端口：HTTPS API / 控制台使用 21443，HTTP CRL / OCSP 使用 21080。
+      # 容器内部仍监听 8443 / 8080，这里只暴露自定义的主机端口。
+      - "21443:8443"
+      - "21080:8080"
+    environment:
+      # 使用本机测试时可保持 localhost；对外提供服务时改成客户端实际访问的域名。
+      - UCM_FQDN=localhost
+      # 可选：如需设置初始管理员密码，取消注释并改用 Docker secret / 密码文件，避免把密码写进 compose。
+      # - INITIAL_ADMIN_PASSWORD_FILE=/run/secrets/ucm_admin_password
+    volumes:
+      - ucm-data:/opt/ucm/data
+      - ucm-config:/etc/ucm
+    healthcheck:
+      test: ["CMD", "curl", "-f", "-k", "https://localhost:8443/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+
+volumes:
+  ucm-data:
+  ucm-config:

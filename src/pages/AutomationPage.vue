@@ -5,6 +5,7 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import {
   daysUntil,
   formatDate,
@@ -20,6 +21,7 @@ type ResultItem = PolicyRunResult & { key: string }
 
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 const now = Date.now()
 
 const results = ref<ResultItem[]>([])
@@ -198,6 +200,7 @@ function upcomingMeta(cert: Certificate): string {
       </div>
     </header>
 
+    <template v-if="!backend.isRemote">
     <div class="ops-security-strip">
       <RefreshCw :size="14" :stroke-width="1.8" />
       <span><strong>自动续期为本地模拟。</strong>不会发送 ACME / SCEP 请求，也不会连接真实 CA；续期只更新本浏览器中的模拟证书、密钥元数据与审计记录。</span>
@@ -353,6 +356,49 @@ function upcomingMeta(cert: Certificate): string {
           到期前 30 天进入“即将到期”。“立即运行”会按策略的匹配范围、提前天数与密钥处理方式执行，并跳过已吊销或签发 CA 不可用的证书。
         </div>
       </aside>
+    </div>
+    </template>
+
+    <div v-else class="page-body">
+      <div class="page-content-pad automation-remote-panel">
+        <div class="notice is-warning">
+          <TriangleAlert :size="14" :stroke-width="1.8" />
+          <div>
+            <div class="notice-title">UCM 模式下自动续期由 UCM 管理</div>
+            <p>
+              本页的本地续期策略与“立即运行”在 UCM 模式下不可用，以免对真实证书执行未经 UCM 记录的续期。请在 UCM 控制台的
+              Auto-Renewal 设置中启用并配置服务端自动续期；续期结果会出现在 UCM 的证书、CRL 与审计日志中。
+            </p>
+          </div>
+        </div>
+
+        <div class="notice is-info">
+          <Info :size="14" :stroke-width="1.8" />
+          <div>
+            <div class="notice-title">同步数据中的到期提醒</div>
+            <p>
+              当前从 UCM 同步的证书中，有 <strong>{{ upcoming.length }}</strong> 张将在 30 天内到期或已过期。
+              你可以打开这些证书查看详情，或在 UCM 中手动续期。
+            </p>
+          </div>
+        </div>
+
+        <div class="inline-actions">
+          <button type="button" class="btn btn-sm" @click="ui.navigate('backend')">
+            <RefreshCw :size="13" :stroke-width="1.8" />打开后端连接
+          </button>
+          <a v-if="backend.baseUrl" class="btn btn-sm" :href="backend.baseUrl" target="_blank" rel="noopener noreferrer">
+            打开 UCM 控制台
+          </a>
+        </div>
+
+        <div v-if="upcoming.length > 0" class="automation-remote-upcoming">
+          <div v-for="cert in upcoming" :key="cert.id" class="automation-remote-cert">
+            <button type="button" class="link-button" @click="ui.openCertDetail(cert.id)">{{ cert.name }}</button>
+            <span class="muted">{{ cert.type }} · {{ upcomingDayLabel(cert) }}</span>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>

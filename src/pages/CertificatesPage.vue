@@ -9,6 +9,7 @@ import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { useDismiss } from '@/lib/useDismiss'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { copyText } from '@/lib/download'
 import { certCanBeRevoked, filterCertificates, sortCertificates } from '@/lib/pki'
 import type { MenuItem } from '@/lib/menu'
@@ -16,6 +17,7 @@ import type { Certificate } from '@/types'
 
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 const now = Date.now()
 
 const filtered = computed(() =>
@@ -82,6 +84,7 @@ function copyWithToast(text: string, label: string, detail: string): void {
 function singleCertItems(cert: Certificate): MenuItem[] {
   const isLeaf = cert.certKind === 'leaf'
   const revocable = certCanBeRevoked(cert)
+  const blockedRenew = backend.isRemote && Boolean(cert.revoked)
   const issuingCA = cert.caId ? pki.data.cas.find((ca) => ca.id === cert.caId) : undefined
   const items: MenuItem[] = [
     { section: cert.name },
@@ -95,10 +98,16 @@ function singleCertItems(cert: Certificate): MenuItem[] {
     { id: 'export', label: '导出证书…', icon: Download, onSelect: () => ui.openDialog({ kind: 'export', certIds: [cert.id] }) },
     {
       id: 'renew',
-      label: cert.revoked ? '重新签发…' : '续期 / 重新签发…',
+      label: backend.isRemote ? (cert.revoked ? '重新签发…' : '续期…') : cert.revoked ? '重新签发…' : '续期 / 重新签发…',
       icon: RefreshCw,
-      disabled: !isLeaf,
-      description: isLeaf ? undefined : 'CA 证书请使用 CA 轮换',
+      disabled: !isLeaf || blockedRenew,
+      description: blockedRenew
+        ? '已吊销证书请在“新建 → 签发新证书”中重新签发'
+        : !isLeaf
+          ? backend.isRemote
+            ? 'CA 证书请在 UCM 控制台更新'
+            : 'CA 证书请使用 CA 轮换'
+          : undefined,
       onSelect: () => ui.openDialog({ kind: 'renew', certIds: [cert.id] }),
     },
     {
@@ -117,7 +126,12 @@ function singleCertItems(cert: Certificate): MenuItem[] {
       onSelect: () => ui.openDialog({ kind: 'verify', certId: cert.id }),
     },
     { separator: true },
-    { id: 'copy-pem', label: '复制 PEM', icon: Copy, onSelect: () => copyWithToast(cert.pem, '已复制 PEM', '模拟证书 PEM 已复制到剪贴板。') },
+    {
+      id: 'copy-pem',
+      label: '复制 PEM',
+      icon: Copy,
+      onSelect: () => copyWithToast(cert.pem, '已复制 PEM', backend.isRemote ? '证书 PEM 已复制到剪贴板。' : '模拟证书 PEM 已复制到剪贴板。'),
+    },
     {
       id: 'copy-fp',
       label: '复制 SHA-256 指纹',

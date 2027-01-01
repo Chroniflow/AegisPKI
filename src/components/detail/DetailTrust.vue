@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { Info, RotateCcw, ShieldCheck, TriangleAlert } from 'lucide-vue-next'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { allSystemTrust } from '@/lib/certFactory'
 import {
   EFFECTIVE_TRUST_META,
@@ -17,7 +18,9 @@ import type { Certificate, TrustPolicy, TrustPurpose } from '@/types'
 const props = defineProps<{ cert: Certificate }>()
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 const now = Date.now()
+const readOnly = computed(() => backend.isRemote)
 
 type TrustSettings = Record<TrustPurpose, TrustPolicy>
 
@@ -58,6 +61,7 @@ const expectedEffectiveLabel = computed(() => {
 })
 
 function setPolicy(purpose: TrustPurpose, policy: TrustPolicy): void {
+  if (readOnly.value) return
   draft.value = { ...draft.value, [purpose]: policy }
 }
 
@@ -70,6 +74,14 @@ function restoreDefaults(): void {
 }
 
 function applyChanges(): void {
+  if (readOnly.value) {
+    ui.notify({
+      tone: 'info',
+      title: 'UCM 模式下信任状态只读',
+      detail: '信任状态由 UCM 证书链与吊销记录决定，本工作台不会在 UCM 模式下应用本地信任覆盖。',
+    })
+    return
+  }
   if (!isDirty.value) return
   const currentDraft = cloneSettings(draft.value)
   const labels = [...changedLabels.value]
@@ -106,6 +118,13 @@ function applyChanges(): void {
 
 <template>
   <div class="detail-tab trust-tab">
+    <div v-if="readOnly" class="notice is-info detail-notice">
+      <Info :size="14" :stroke-width="1.8" />
+      <p>
+        当前信任状态来自 UCM 的证书链评估（受管 CA、吊销与有效期），在该模式下只读。本工作台不会把“始终信任 / 从不信任”等本地覆盖写入
+        UCM，也不会修改系统信任存储。
+      </p>
+    </div>
     <div class="trust-summary">
       <div class="trust-summary-item">
         <span class="preview-label">当前生效</span>
@@ -128,7 +147,9 @@ function applyChanges(): void {
     <section class="detail-section">
       <div class="detail-section-head">
         <h3>信任用途</h3>
-        <span class="detail-section-hint">为每个用途选择系统默认、始终信任或从不信任；任一用途设为“从不信任”会使证书整体不受信任。</span>
+        <span class="detail-section-hint">
+          {{ readOnly ? 'UCM 模式下信任用途由服务端链评估决定，本页只读。' : '为每个用途选择系统默认、始终信任或从不信任；任一用途设为“从不信任”会使证书整体不受信任。' }}
+        </span>
       </div>
       <div class="trust-purpose-list">
         <div v-for="purpose in TRUST_PURPOSES" :key="purpose.key" class="trust-purpose-row">
@@ -145,6 +166,7 @@ function applyChanges(): void {
               :key="choice.value"
               type="button"
               :class="{ 'is-active': draft[purpose.key] === choice.value }"
+              :disabled="readOnly"
               @click="setPolicy(purpose.key, choice.value)"
             >
               {{ choice.label }}
@@ -161,10 +183,10 @@ function applyChanges(): void {
       </div>
       <div class="trust-actions-buttons">
         <button v-if="isDirty" type="button" class="btn btn-sm btn-ghost" @click="discardDraft">放弃更改</button>
-        <button type="button" class="btn btn-sm" :disabled="!canRestoreDefaults" @click="restoreDefaults">
+        <button type="button" class="btn btn-sm" :disabled="!canRestoreDefaults || readOnly" @click="restoreDefaults">
           <RotateCcw :size="13" :stroke-width="1.8" />恢复默认
         </button>
-        <button type="button" class="btn btn-sm btn-primary" :disabled="!isDirty" @click="applyChanges">
+        <button type="button" class="btn btn-sm btn-primary" :disabled="!isDirty || readOnly" @click="applyChanges">
           <ShieldCheck :size="13" :stroke-width="1.8" />应用信任设置
         </button>
       </div>
@@ -192,7 +214,10 @@ function applyChanges(): void {
 
     <div class="notice is-info detail-notice">
       <Info :size="14" :stroke-width="1.8" />
-      <p>信任设置仅影响本工作台的模拟校验与信任状态，不会写入系统信任存储，也不会生成真实策略文件。</p>
+      <p v-if="readOnly">
+        UCM 模式下本页展示服务端评估结果；证书签发、吊销与 CRL 已由 UCM 管理，本地不改写信任策略。
+      </p>
+      <p v-else>信任设置仅影响本工作台的模拟校验与信任状态，不会写入系统信任存储，也不会生成真实策略文件。</p>
     </div>
   </div>
 </template>

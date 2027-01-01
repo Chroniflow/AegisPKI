@@ -2,11 +2,13 @@
 import { computed, ref } from 'vue'
 import { Copy, Info } from 'lucide-vue-next'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { copyText } from '@/lib/download'
 import type { Certificate } from '@/types'
 
 const props = defineProps<{ cert: Certificate }>()
 const ui = useUiStore()
+const backend = useBackendStore()
 
 type RawView = 'extensions' | 'asn1' | 'pem'
 const view = ref<RawView>('extensions')
@@ -19,7 +21,11 @@ function copyRaw(): void {
     ui.notify({
       tone: ok ? 'success' : 'warning',
       title: ok ? `已复制 ${rawLabel.value}` : '复制失败',
-      detail: ok ? `${rawLabel.value} 模拟文本已复制到剪贴板。` : '浏览器未授予剪贴板权限，请手动选择文本复制。',
+      detail: ok
+        ? backend.isRemote
+          ? `${rawLabel.value} 文本已复制到剪贴板。`
+          : `${rawLabel.value} 模拟文本已复制到剪贴板。`
+        : '浏览器未授予剪贴板权限，请手动选择文本复制。',
     })
   })
 }
@@ -73,22 +79,37 @@ function copyRaw(): void {
       </div>
       <div class="notice is-info detail-notice">
         <Info :size="14" :stroke-width="1.8" />
-        <p>扩展列表由模拟证书生成器根据 Basic Constraints、Key Usage、EKU、SAN 等字段生成；OID 与结构遵循常见 X.509 v3 约定，但证书本身并非真实编码。</p>
+        <p v-if="backend.isRemote">
+          扩展列表来自 UCM 返回的真实 X.509 v3 证书并由服务端解析；OID、关键性与值均取自证书编码。
+        </p>
+        <p v-else>扩展列表由模拟证书生成器根据 Basic Constraints、Key Usage、EKU、SAN 等字段生成；OID 与结构遵循常见 X.509 v3 约定，但证书本身并非真实编码。</p>
       </div>
     </template>
 
     <template v-else>
       <div class="raw-head">
         <div class="raw-head-title">
-          <span>{{ rawLabel === 'ASN.1' ? 'ASN.1 结构示意' : 'PEM 编码（模拟）' }}</span>
-          <span class="tag is-warning">模拟数据</span>
+          <span>{{ backend.isRemote ? (rawLabel === 'ASN.1' ? 'ASN.1 解析文本' : 'PEM 编码') : rawLabel === 'ASN.1' ? 'ASN.1 结构示意' : 'PEM 编码（模拟）' }}</span>
+          <span class="tag" :class="backend.isRemote ? '' : 'is-warning'">{{ backend.isRemote ? '真实证书' : '模拟数据' }}</span>
         </div>
-        <span class="raw-head-hint">{{ rawLabel === 'ASN.1' ? '人类可读的 ASN.1 结构示意' : '包含说明横幅与占位 Base64 内容' }}</span>
+        <span class="raw-head-hint">{{
+          backend.isRemote
+            ? rawLabel === 'ASN.1'
+              ? '由服务端 OpenSSL 解析 X.509 证书得到'
+              : 'UCM 返回的真实 PEM 编码'
+            : rawLabel === 'ASN.1'
+              ? '人类可读的 ASN.1 结构示意'
+              : '包含说明横幅与占位 Base64 内容'
+        }}</span>
       </div>
-      <pre class="code-block raw-code">{{ rawText }}</pre>
+      <pre class="code-block raw-code">{{ rawText || (backend.isRemote && view === 'asn1' ? '服务端未提供 ASN.1 文本（可能缺少 OpenSSL）。' : '') }}</pre>
       <div class="notice is-info detail-notice">
         <Info :size="14" :stroke-width="1.8" />
-        <p>
+        <p v-if="backend.isRemote">
+          {{ rawLabel === 'ASN.1' ? '以上 ASN.1 文本由服务端 OpenSSL 解析真实证书得到；' : '以上 PEM 是 UCM 返回的真实 X.509 证书；' }}<strong>其中不包含任何私钥材料。</strong>
+          PEM 可直接用于支持 X.509 的工具，但本工作台不提供真实私钥。
+        </p>
+        <p v-else>
           {{ rawLabel === 'ASN.1' ? '以上 ASN.1 为模拟结构文本，' : '以上 PEM 由模拟数据生成，' }}不是真实 X.509 编码，不能用于生产环境或导入真实系统。<strong>其中不包含任何私钥材料。</strong>
         </p>
       </div>

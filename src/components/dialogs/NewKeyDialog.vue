@@ -4,12 +4,14 @@ import { Info, KeyRound } from 'lucide-vue-next'
 import Modal from '@/components/ui/AppModal.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { formatKeyAlgorithm } from '@/lib/certFactory'
 import type { KeyAlgorithm } from '@/types'
 
 const emit = defineEmits<{ close: [] }>()
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 
 interface KeyOption {
   value: string
@@ -84,12 +86,13 @@ function submit(): void {
 <template>
   <Modal
     title="生成密钥"
-    subtitle="仅创建模拟密钥元数据与公钥；不会生成、保存或展示真实私钥。"
+    :subtitle="backend.isRemote ? 'UCM 模式下请在 UCM 控制台生成、导入或轮换密钥。' : '仅创建模拟密钥元数据与公钥；不会生成、保存或展示真实私钥。'"
     :icon="KeyRound"
     :width="620"
     :dismissable="!busy"
     @close="emit('close')"
   >
+    <template v-if="!backend.isRemote">
     <div class="form-section">
       <div class="form-section-title">密钥信息</div>
       <div class="form-grid">
@@ -151,11 +154,23 @@ function submit(): void {
     </div>
 
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+    </template>
+
+    <div v-else class="notice is-warning">
+      <Info :size="14" :stroke-width="1.8" />
+      <div>
+        <div class="notice-title">UCM 模式不支持本地生成密钥</div>
+        <p>
+          连接 UCM 时，密钥由 UCM 服务端生成与保管，本工作台只展示同步的元数据。请在 UCM 控制台生成、导入或轮换密钥，
+          并通过签发证书在 UCM 中创建新的证书密钥。
+        </p>
+      </div>
+    </div>
 
     <template #footer>
       <button type="button" class="btn" :disabled="busy" @click="emit('close')">取消</button>
-      <button type="button" class="btn btn-primary" :disabled="busy || !canSubmit" @click="submit">
-        <KeyRound :size="13" :stroke-width="1.8" />{{ busy ? '正在生成…' : '生成密钥' }}
+      <button type="button" class="btn btn-primary" :disabled="busy || !canSubmit || backend.isRemote" @click="submit">
+        <KeyRound :size="13" :stroke-width="1.8" />{{ backend.isRemote ? 'UCM 模式不可用' : busy ? '正在生成…' : '生成密钥' }}
       </button>
     </template>
   </Modal>

@@ -4,6 +4,7 @@ import { FileText, Info, Upload } from 'lucide-vue-next'
 import Modal from '@/components/ui/AppModal.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import {
   allSystemTrust,
   generateSerial,
@@ -16,6 +17,7 @@ import type { Certificate } from '@/types'
 const emit = defineEmits<{ close: [] }>()
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 
 const mode = ref<'file' | 'paste'>('file')
 const pemText = ref('')
@@ -83,6 +85,10 @@ function extractCertificatePem(text: string): void {
 function submit(): void {
   if (busy.value) return
   error.value = ''
+  if (backend.isRemote) {
+    error.value = 'UCM 模式不支持在本工作台导入证书。请在 UCM 控制台导入后重新同步。'
+    return
+  }
   busy.value = true
   try {
     const text = pemText.value.trim()
@@ -161,19 +167,30 @@ function submit(): void {
 <template>
   <Modal
     title="导入证书"
-    subtitle="读取 PEM 格式并加入“登录”钥匙串；不会验证真实签名或私钥。"
+    :subtitle="backend.isRemote ? 'UCM 模式下请在 UCM 控制台导入证书后重新同步。' : '读取 PEM 格式并加入“登录”钥匙串；不会验证真实签名或私钥。'"
     :icon="Upload"
     :width="600"
     @close="emit('close')"
   >
-    <div class="mode-switch">
+    <div v-if="backend.isRemote" class="notice is-warning">
+      <Info :size="14" :stroke-width="1.8" />
+      <div>
+        <div class="notice-title">导入在 UCM 模式不可用</div>
+        <p>
+          为避免把仅存在于浏览器的模拟元数据混入 UCM 数据，本工作台在连接 UCM 时禁用导入。请在 UCM 控制台导入或签发证书，
+          然后回到“后端连接”同步。UCM 中的真实证书不会包含模拟私钥或缺省信任标记。
+        </p>
+      </div>
+    </div>
+
+    <div v-if="!backend.isRemote" class="mode-switch">
       <div class="segmented" role="group" aria-label="导入方式">
         <button type="button" :class="{ 'is-active': mode === 'file' }" @click="mode = 'file'">文件导入</button>
         <button type="button" :class="{ 'is-active': mode === 'paste' }" @click="mode = 'paste'">粘贴 PEM</button>
       </div>
     </div>
 
-    <template v-if="mode === 'file'">
+    <template v-if="!backend.isRemote && mode === 'file'">
       <input
         ref="fileInput"
         class="sr-only"
@@ -204,7 +221,7 @@ function submit(): void {
       </div>
     </template>
 
-    <template v-else>
+    <template v-else-if="!backend.isRemote">
       <label class="field">
         <span class="field-label">PEM 证书文本</span>
         <textarea
@@ -218,7 +235,7 @@ function submit(): void {
       </label>
     </template>
 
-    <div class="form-section">
+    <div v-if="!backend.isRemote" class="form-section">
       <label class="field">
         <span class="field-label">显示名称<span class="field-optional">可选</span></span>
         <input
@@ -231,7 +248,7 @@ function submit(): void {
       </label>
     </div>
 
-    <div class="notice is-info">
+    <div v-if="!backend.isRemote" class="notice is-info">
       <Info :size="14" :stroke-width="1.8" />
       <div>
         <div class="notice-title">原型导入器</div>
@@ -246,8 +263,8 @@ function submit(): void {
 
     <template #footer>
       <button type="button" class="btn" :disabled="busy" @click="emit('close')">取消</button>
-      <button type="button" class="btn btn-primary" :disabled="busy || !pemText.trim()" @click="submit">
-        <Upload :size="13" :stroke-width="1.8" />{{ busy ? '正在导入…' : '导入证书' }}
+      <button type="button" class="btn btn-primary" :disabled="busy || !pemText.trim() || backend.isRemote" @click="submit">
+        <Upload :size="13" :stroke-width="1.8" />{{ backend.isRemote ? 'UCM 模式不可用' : busy ? '正在导入…' : '导入证书' }}
       </button>
     </template>
   </Modal>

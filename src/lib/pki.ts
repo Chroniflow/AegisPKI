@@ -8,6 +8,7 @@ import type {
   CertificateAuthority,
   EffectiveTrust,
   KeyRecord,
+  KeychainName,
   RenewalPolicy,
   TrustPolicy,
   TrustPurpose,
@@ -735,4 +736,27 @@ export function countActivePolicies(policies: RenewalPolicy[]): number {
 export function shortSerial(serial: string, head = 8, tail = 5): string {
   if (serial.length <= head + tail + 1) return serial;
   return `${serial.slice(0, head)}…${serial.slice(-tail)}`;
+}
+
+/**
+ * 钥匙串是本地演示环境的隐喻；连接 UCM 后同一字段用于表示证书在 UCM 中的层级类别。
+ */
+export function keychainDisplayLabel(keychain: KeychainName, remote = false): string {
+  if (!remote) return keychain === '系统根证书' ? '系统根证书' : `${keychain}钥匙串`;
+  if (keychain === '系统根证书') return '根 CA';
+  if (keychain === '系统') return '中间 CA';
+  if (keychain === '本地') return '其他证书';
+  return '终端证书';
+}
+
+export function selectionDisplayLabel(selection: string, remote = false): string {
+  const label = SELECTION_LABELS[selection] ?? '所有证书';
+  if (!remote) return label;
+  const remoteLabels: Record<string, string> = {
+    'keychain:login': '终端证书',
+    'keychain:local': '其他证书',
+    'keychain:system': '中间 CA',
+    'keychain:system-root': '根 CA',
+  };
+  return remoteLabels[selection] ?? label;
 }

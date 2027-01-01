@@ -4,6 +4,7 @@ import { GitBranch, Info, Shield, TriangleAlert } from 'lucide-vue-next'
 import Modal from '@/components/ui/AppModal.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { formatKeyAlgorithm } from '@/lib/certFactory'
 import { daysUntil, getCAStatus } from '@/lib/pki'
 import type { CertificateAuthority, KeyAlgorithm } from '@/types'
@@ -12,6 +13,7 @@ const props = defineProps<{ caKind: 'root' | 'intermediate'; parentId?: string }
 const emit = defineEmits<{ close: [] }>()
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 const now = Date.now()
 
 type CAStorage = 'hsm' | 'encrypted' | 'system'
@@ -38,7 +40,7 @@ const STORAGE_OPTIONS: { value: CAStorage; label: string; hint: string }[] = [
 
 const eligibleParents = computed<CertificateAuthority[]>(() =>
   pki.data.cas.filter((ca) => {
-    if (!ca.managed || ca.pathLen <= 0) return false
+    if (!ca.managed || ca.pathLen <= 0 || ca.offline) return false
     const status = getCAStatus(ca, now)
     if (status !== 'active' && status !== 'expiring') return false
     return ca.privateKeyState !== 'missing' && ca.privateKeyState !== 'external'
@@ -100,9 +102,13 @@ watch(parentId, () => {
 
 const title = computed(() => (props.caKind === 'root' ? '新建根 CA' : '新建中间 CA'))
 const subtitle = computed(() =>
-  props.caKind === 'root'
-    ? '创建自签名信任锚，仅用于签发中间 CA。'
-    : '由受管父 CA 签发，用于日常终端证书签发。',
+  backend.isRemote
+    ? props.caKind === 'root'
+      ? '在 UCM 中创建自签名根 CA；私钥由 UCM 生成并保管。'
+      : '由 UCM 中的父 CA 签发中间 CA；私钥由 UCM 生成并保管。'
+    : props.caKind === 'root'
+      ? '创建自签名信任锚，仅用于签发中间 CA。'
+      : '由受管父 CA 签发，用于日常终端证书签发。',
 )
 const canSubmit = computed(() => {
   if (!form.value.name.trim() || !form.value.organization.trim()) return false
@@ -110,7 +116,7 @@ const canSubmit = computed(() => {
   return true
 })
 
-function submit(): void {
+async function submit(): Promise<void> {
   if (busy.value) return
   error.value = ''
   if (!form.value.name.trim()) {
@@ -128,6 +134,30 @@ function submit(): void {
   const key = selectedKey.value
   busy.value = true
   try {
+    if (backend.isRemote) {
+      const created = await backend.createCA({
+        kind: props.caKind,
+        name: form.value.name,
+        organization: form.value.organization,
+        country: form.value.country,
+        validityYears: form.value.validityYears,
+        keyAlgorithm: key.algorithm,
+        keySize: key.keySize,
+        storage: 'encrypted',
+        pathLen: form.value.pathLen,
+        parentId: props.caKind === 'intermediate' ? parentId.value : undefined,
+        templateIds: [],
+        description: '',
+      })
+      ui.closeDialog()
+      ui.openCA(created.id)
+      ui.notify({
+        tone: 'success',
+        title: props.caKind === 'root' ? 'UCM 已创建根 CA' : 'UCM 已创建中间 CA',
+        detail: `「${created.name ?? form.value.name}」已加入 UCM，私钥由 UCM 生成并保管；后续签发与 CRL 由 UCM 执行。`,
+      })
+      return
+    }
     const result = pki.createCA({
       kind: props.caKind,
       name: form.value.name,
@@ -203,7 +233,7 @@ function submit(): void {
             <span class="field-label">国家 / 地区（C）</span>
             <input v-model="form.country" class="input" type="text" maxlength="2" />
           </label>
-          <label class="field span-2">
+          <label v-if="!backend.isRemote" class="field span-2">
             <span class="field-label">描述<span class="field-optional">可选</span></span>
             <textarea
               v-model="form.description"
@@ -217,7 +247,7 @@ function submit(): void {
       </div>
 
       <div class="form-section">
-        <div class="form-section-title">密钥、保护与有效期</div>
+        <div class="form-section-title">{{ backend.isRemote ? '密钥与有效期' : '密钥、保护与有效期' }}</div>
         <div class="form-grid">
           <label class="field">
             <span class="field-label">密钥算法</span>
@@ -227,7 +257,7 @@ function submit(): void {
             <span class="field-hint">密钥算法同时决定新 CA 证书的签名算法（子 CA 由父 CA 签名）。</span>
           </label>
 
-          <label class="field">
+          <label v-if="!backend.isRemote" class="field">
             <span class="field-label">私钥存储与保护</span>
             <select v-model="form.storage" class="select">
               <option v-for="option in STORAGE_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
@@ -249,7 +279,7 @@ function submit(): void {
             </span>
           </label>
 
-          <label class="field">
+          <label v-if="!backend.isRemote" class="field">
             <span class="field-label">路径长度约束</span>
             <select v-model.number="form.pathLen" class="select">
               <option v-for="value in pathLenOptions" :key="value" :value="value">
@@ -261,7 +291,7 @@ function submit(): void {
         </div>
       </div>
 
-      <div v-if="caKind === 'intermediate'" class="form-section">
+      <div v-if="caKind === 'intermediate' && !backend.isRemote" class="form-section">
         <div class="form-section-title">允许的签发模板</div>
         <div class="check-grid">
           <label v-for="template in templateOptions" :key="template.id" class="check-row">
@@ -281,20 +311,25 @@ function submit(): void {
         <div class="issue-preview-main">
           <div class="issue-preview-name">{{ form.name.trim() || '未命名 CA' }}</div>
           <div class="issue-preview-sub">
-            {{ formatKeyAlgorithm(selectedKey.algorithm, selectedKey.keySize) }} · {{ selectedStorage.hint }} · 有效期
-            {{ form.validityYears }} 年
+            {{ formatKeyAlgorithm(selectedKey.algorithm, selectedKey.keySize) }} ·
+            {{ backend.isRemote ? 'UCM 生成并托管私钥' : selectedStorage.hint }} · 有效期 {{ form.validityYears }} 年
           </div>
         </div>
         <div class="issue-preview-tags">
           <span class="tag">{{ caKind === 'root' ? '根 CA' : '中间 CA' }}</span>
-          <span class="tag">路径约束 {{ form.pathLen }}</span>
-          <span v-if="caKind === 'intermediate'" class="tag">{{ form.templateIds.length }} 个模板</span>
+          <span v-if="!backend.isRemote" class="tag">路径约束 {{ form.pathLen }}</span>
+          <span v-if="caKind === 'intermediate' && !backend.isRemote" class="tag">{{ form.templateIds.length }} 个模板</span>
+          <span v-if="backend.isRemote" class="tag">UCM 托管</span>
         </div>
       </div>
 
       <div class="notice is-info">
         <Info :size="14" :stroke-width="1.8" />
-        <p>
+        <p v-if="backend.isRemote">
+          创建请求经服务端网关提交给 UCM：由 UCM 生成 CA 密钥并签发 CA 证书，私钥保留在 UCM 服务端。
+          路径约束、模板授权与 HSM 等存储选项请在 UCM 控制台中管理；本工作台不会接触私钥，也不会写入系统信任存储。
+        </p>
+        <p v-else>
           创建为本地模拟：会生成模拟 CA 证书与私钥元数据，并初始化 CRL #1、OCSP 响应器与审计记录。
           不会生成真实密钥，也不会写入系统信任存储。
         </p>
@@ -308,7 +343,11 @@ function submit(): void {
         <TriangleAlert :size="14" :stroke-width="1.8" />
         <div>
           <div class="notice-title">没有可用的父 CA</div>
-          <p>需要父 CA 处于活动状态、路径长度约束大于 0 且私钥可用。请先创建一个根 CA。</p>
+          <p>
+            {{ backend.isRemote
+              ? 'UCM 中没有可用作父 CA 的活动 CA；请先在 UCM 控制台或本工作台创建一个根 CA。'
+              : '需要父 CA 处于活动状态、路径长度约束大于 0 且私钥可用。请先创建一个根 CA。' }}
+          </p>
         </div>
       </div>
     </template>

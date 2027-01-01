@@ -1,11 +1,15 @@
 {
   "name": "aegis-pki",
-  "description": "Aegis PKI — 桌面式证书与密钥管理高保真交互原型",
-  "version": "0.0.0",
+  "description": "Aegis PKI — 桌面式证书与密钥管理工作台（本地演示 + UCM 后端）",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "run-p dev:web dev:server",
+    "dev:web": "vite",
+    "dev:server": "node --watch server/index.mjs",
+    "start": "node server/index.mjs",
+    "server": "node server/index.mjs",
     "build": "run-p type-check \"build-only {@}\" --",
     "preview": "vite preview",
     "test:unit": "vitest",

@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, GitBranch, ShieldCheck } from 'lucide-vue-ne
 import CertGlyph from '@/components/ui/CertGlyph.vue'
 import { usePkiStore } from '@/stores/pki'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import {
   daysUntil,
   EFFECTIVE_TRUST_META,
@@ -16,6 +17,7 @@ import type { Certificate } from '@/types'
 const props = defineProps<{ cert: Certificate }>()
 const pki = usePkiStore()
 const ui = useUiStore()
+const backend = useBackendStore()
 const now = Date.now()
 
 const chain = computed(() => getChainCertificates(props.cert, pki.data.certificates))
@@ -147,7 +149,12 @@ function openVerify(): void {
     <div class="notice is-info">
       <ShieldCheck :size="14" :stroke-width="1.8" />
       <p>
-        证书链基于本地模拟数据构建，每一级均展示当前有效期与信任状态。点击“验证证书链”可运行有效期、签名、信任锚与吊销状态四项检查。
+        <template v-if="backend.isRemote">
+          证书链依据 UCM 中的 CA 层级与签发关系构建，每一级均展示 UCM 返回的有效期与信任状态。点击“验证证书链”可由服务端结合 OpenSSL 与 UCM 状态检查有效期、签名、信任锚与吊销状态。
+        </template>
+        <template v-else>
+          证书链基于本地模拟数据构建，每一级均展示当前有效期与信任状态。点击“验证证书链”可运行有效期、签名、信任锚与吊销状态四项检查。
+        </template>
       </p>
     </div>
   </div>

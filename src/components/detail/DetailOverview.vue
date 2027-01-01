@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { Copy, TriangleAlert } from 'lucide-vue-next'
 import { useUiStore } from '@/stores/ui'
+import { useBackendStore } from '@/stores/backend'
 import { copyText } from '@/lib/download'
 import {
   daysUntil,
@@ -14,6 +15,7 @@ import type { Certificate } from '@/types'
 
 const props = defineProps<{ cert: Certificate }>()
 const ui = useUiStore()
+const backend = useBackendStore()
 const now = Date.now()
 
 const issues = computed(() => getCertWarnings(props.cert, now).filter((warning) => warning.tone !== 'success'))
@@ -50,7 +52,10 @@ const basicConstraintsText = computed(() => {
 const keyLengthLabel = computed(() => {
   if (props.cert.keyAlgorithm === 'RSA') return `${props.cert.keySize} 位`
   if (props.cert.keyAlgorithm === 'ECDSA') return `P-${props.cert.keySize}（${props.cert.keySize} 位）`
-  return '256 位（Ed25519）'
+  if (props.cert.keyAlgorithm === 'Ed25519') return '256 位（Ed25519）'
+  if (props.cert.keyAlgorithm === 'Ed448') return '456 位（Ed448）'
+  if (props.cert.keyAlgorithm === 'ML-DSA') return `ML-DSA-${props.cert.keySize}`
+  return props.cert.keySize > 0 ? `${props.cert.keySize} 位` : '—'
 })
 
 function copyValue(text: string, label: string): void {
@@ -191,7 +196,12 @@ function copyValue(text: string, label: string): void {
     </section>
 
     <div class="detail-footnote">
-      以上字段来自本地模拟证书数据；SHA-256 指纹与序列号为演示值，并非真实 X.509 解析结果。
+      <template v-if="backend.isRemote">
+        以上字段来自 UCM 返回的真实证书详情与 X.509 编码；指纹、序列号与扩展由 UCM 签发并由服务端解析。
+      </template>
+      <template v-else>
+        以上字段来自本地模拟证书数据；SHA-256 指纹与序列号为演示值，并非真实 X.509 解析结果。
+      </template>
     </div>
   </div>
 </template>
